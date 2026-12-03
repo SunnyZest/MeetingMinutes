@@ -1,0 +1,3 @@
+audio_id,source_id,split,duration_s,speakers,consent,reference
+meeting_01,session_R8001_M8004,dev,60.0,3,CC BY-SA 4.0 (AliMeeting Eval),data/ref/meeting_01.json
+meeting_02,session_R8003_M8001,test,60.0,3,CC BY-SA 4.0 (AliMeeting Eval),data/ref/meeting_02.json

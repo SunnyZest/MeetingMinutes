@@ -1,0 +1,11 @@
+{
+  "audio_id": "asr_example_zh",
+  "segments": [
+    {
+      "start": 0.56,
+      "end": 5.36,
+      "speaker": "SPK1",
+      "text": "欢迎大家来体验达摩院推出的语音识别模型"
+    }
+  ]
+}

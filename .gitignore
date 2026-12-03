@@ -1,0 +1,75 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# 虚拟环境
+.venv/
+venv/
+env/
+ENV/
+
+# IDE / 编辑器
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+*~
+
+# 操作系统
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 本地笔记（不进版本库）
+DEV_NOTES.md
+选题说明.md
+学习周报*.docx
+*.docx
+
+# 模型权重
+models/
+*.bin
+*.pt
+*.pth
+*.onnx
+*.safetensors
+*.ckpt
+*.gguf
+
+# 音频与数据集压缩包
+data/raw/
+data/samples/
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.7z
+*.rar
+*.wav
+*.m4a
+*.mp3
+*.flac
+*.ogg
+*.webm
+
+# 运行产物
+outputs/
+*.log
+
+# 本地配置与密钥
+.env
+.env.*
+*.local.json
+secrets.json
+
+# 缓存
+.cache/
+.ipynb_checkpoints/
