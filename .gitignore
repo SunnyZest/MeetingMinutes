@@ -33,6 +33,7 @@ DEV_NOTES.md
 选题说明.md
 学习周报*.docx
 *.docx
+.workbuddy-ai/
 
 # 模型权重
 models/

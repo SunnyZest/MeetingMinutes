@@ -328,12 +328,55 @@ def discover_minutes() -> list[Path]:
     return found
 
 
+MINUTES_CANDIDATES = ("minutes_live.json", "minutes.json", "minutes_final.json", "minutes_llm.json")
+
+
+def auto_minutes_for(transcript_path: Path | None) -> str | None:
+    """转录所在目录里最贴合的那份纪要，用于跟着转录自动切换。"""
+    if transcript_path is None:
+        return None
+    for name in MINUTES_CANDIDATES:
+        candidate = transcript_path.parent / name
+        if candidate.is_file():
+            try:
+                return candidate.relative_to(APP_DIR).as_posix()
+            except ValueError:
+                return None
+    return None
+
+
+def auto_audio_for(data: dict | None) -> Path | None:
+    """转录里记录的音频；优先用压缩过的回放版，长会议才跳得动。"""
+    if not data:
+        return None
+    audio_meta = data.get("audio") or {}
+    for key in ("playback_path", "path"):
+        candidate = Path(audio_meta.get(key) or "")
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def reset_dependent_choices() -> None:
+    """换转录时，音频与纪要回到自动跟随，避免三个文件来自不同会话。"""
+    st.session_state.pop("audio_choice", None)
+    st.session_state.pop("minutes_choice", None)
+
+
 def discover_audio() -> list[Path]:
     found = []
     for folder in AUDIO_DIRS:
         if folder.is_dir():
             found.extend(p for p in folder.rglob("*") if p.suffix.lower() in AUDIO_SUFFIXES)
-    return sorted(found)
+
+    def mtime(path: Path) -> float:
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    # 最新的排前面：实时录完的会议会落在 data/raw/live/，不用翻到最后去找
+    return sorted(found, key=mtime, reverse=True)
 
 
 def data_url(path: Path) -> tuple[str | None, float]:
@@ -486,6 +529,7 @@ def edit_minutes(minutes: dict, cache_key: str, audio_id: str) -> tuple[dict, li
                 key=f"editor::{cache_key}::{section}",
                 column_config=config,
                 hide_index=True,
+                height=320,
             )
 
             edited_sections[section] = diff_rows(
@@ -574,6 +618,7 @@ def edit_transcript(data: dict, cache_key: str, audio_id: str) -> tuple[dict, li
             "flag": st.column_config.TextColumn("标记", disabled=True, width="small"),
         },
         hide_index=True,
+        height=340,
     )
 
     items = diff_transcript(baseline, edited.to_dict("records"), log, audio_id)
@@ -612,8 +657,8 @@ def validate_payload(payload: dict) -> list[str]:
     return issues
 
 
-def main() -> None:
-    st.set_page_config(page_title="会议纪要助手 · 回听台", layout="wide")
+def render_page() -> None:
+    """页面主体。单独运行本文件时由 main() 调用，合并入口时由 home.py 调用。"""
     st.title("会议纪要助手 · 回听台")
 
     transcripts = discover_transcripts()
@@ -636,7 +681,13 @@ def main() -> None:
                 has_speaker = any(seg.get("speaker") for seg in segments)
                 scores.append(len(segments) + (1000 if has_speaker else 0))
             default_choice = max(range(len(options)), key=lambda i: scores[i])
-        choice = st.selectbox("转录文件", options, index=default_choice) if options else None
+        choice = None
+        if options:
+            # 新会话出现或旧文件被删时，避免 session_state 里存着已不存在的选项
+            if st.session_state.get("transcript_choice") not in options:
+                st.session_state.pop("transcript_choice", None)
+            choice = st.selectbox("转录文件", options, index=default_choice,
+                                  key="transcript_choice", on_change=reset_dependent_choices)
         uploaded_transcript = st.file_uploader("或上传 transcript.json", type=["json"])
 
         transcript_path = None
@@ -652,24 +703,30 @@ def main() -> None:
             data = json.loads(transcript_path.read_text(encoding="utf-8"))
 
         st.header("音频")
-        audio_paths = []
-        default_index = 0
-        if data:
-            recorded = Path((data.get("audio") or {}).get("path", ""))
-            if recorded.is_file():
-                audio_paths.append(recorded)
-            audio_paths.extend(p for p in audio_files if p not in audio_paths)
-        else:
-            audio_paths = audio_files
+        st.caption("默认跟随转录自动切换，需要对比别的音频时再手动改。")
+        auto_audio = auto_audio_for(data)
+        audio_paths: list[Path] = []
+        if auto_audio is not None:
+            audio_paths.append(auto_audio)
+        audio_paths.extend(p for p in audio_files if p not in audio_paths)
         labels = [str(p) for p in audio_paths]
-        audio_choice = st.selectbox("音频文件", labels, index=default_index) if labels else None
+
+        audio_choice = None
+        if labels:
+            if st.session_state.get("audio_choice") not in labels:
+                st.session_state["audio_choice"] = str(auto_audio) if auto_audio else labels[0]
+            audio_choice = st.selectbox("音频文件", labels, key="audio_choice")
         uploaded_audio = st.file_uploader("或上传音频", type=["wav", "m4a", "mp3", "flac", "ogg"])
 
         st.header("纪要")
-        minutes_choice = None
+        st.caption("默认跟随转录取同目录的纪要，也可以切到别的或关掉。")
         minutes_labels = [p.relative_to(APP_DIR).as_posix() for p in minutes_files]
-        if minutes_labels:
-            minutes_choice = st.selectbox("纪要文件（可空）", ["（不显示）"] + minutes_labels)
+        minutes_options = ["（不显示）"] + minutes_labels
+        auto_minutes = auto_minutes_for(transcript_path)
+        if st.session_state.get("minutes_choice") not in minutes_options:
+            st.session_state["minutes_choice"] = (
+                auto_minutes if auto_minutes in minutes_options else "（不显示）")
+        minutes_choice = st.selectbox("纪要文件（可空）", minutes_options, key="minutes_choice")
 
         st.header("说话人改名")
         names: dict[str, str] = {}
@@ -707,11 +764,15 @@ def main() -> None:
     rtf = ((data.get("timing") or {}).get("rtf"))
     col4.metric("RTF", f"{rtf:.3f}" if isinstance(rtf, (int, float)) else "—")
 
+    # 播放器与时间线是这个页面的主体，先用占位容器钉在上面，
+    # 校订逻辑算完再回填，避免用户要翻过一大张表才能看到时间线。
+    player_slot = st.container()
+
     audio_id = (data.get("audio") or {}).get("audio_id") or "audio"
     edited_minutes = minutes
     if minutes:
-        with st.expander("纪要编辑与导出", expanded=False):
-            st.caption("直接修改表格；负责人只填 SPEAKER_xx 或 待确认，改动会逐条记入修订日志。")
+        with st.expander("纪要校订与导出", expanded=False):
+            st.caption("直接改表格；负责人只填 SPEAKER_xx 或 待确认，改动逐条记入修订日志。")
             edited_minutes, revisions = edit_minutes(minutes, minutes_choice, audio_id)
 
             issues = validate_payload(edited_minutes)
@@ -720,64 +781,80 @@ def main() -> None:
             if len(issues) > 5:
                 st.caption(f"另有 {len(issues) - 5} 条问题")
 
-            st.download_button(
+            bar = st.columns([2, 2, 2, 1])
+            bar[0].download_button(
                 "导出修订后的 minutes.json",
                 data=json.dumps(edited_minutes, ensure_ascii=False, indent=2).encode("utf-8"),
                 file_name="minutes_revised.json",
                 mime="application/json",
+                use_container_width=True,
                 key=f"dl_minutes::{minutes_choice}",
             )
-
-            st.markdown(f"**修订记录：{len(revisions)} 条**")
+            bar[1].caption(f"修订记录：{len(revisions)} 条")
             if revisions:
-                st.dataframe(pd.DataFrame(revisions), hide_index=True)
-                st.download_button(
+                bar[2].download_button(
                     "导出修订记录 CSV",
                     pd.DataFrame(revisions).to_csv(index=False).encode("utf-8-sig"),
                     file_name="revisions.csv",
                     mime="text/csv",
+                    use_container_width=True,
                     key=f"dl_revisions::{minutes_choice}",
                 )
-                if st.button("清空修订记录", key=f"clear::{minutes_choice}"):
+                if bar[3].button("清空", key=f"clear::{minutes_choice}",
+                                 use_container_width=True):
                     st.session_state[f"revisions::{minutes_choice}"] = []
                     st.rerun()
+                with st.expander(f"查看修订明细（{len(revisions)} 条）"):
+                    st.dataframe(pd.DataFrame(revisions), hide_index=True, height=200)
 
     corrected_data = data
     with st.expander("转录校订与导出", expanded=False):
-        st.caption("可直接修改文字与说话人；时间与来源保持不变，修订逐条记录。")
+        st.caption("可直接改文字与说话人；时间与来源不变，修订逐条记录。表格内部滚动，不会把页面撑长。")
         corrected_data, transcript_revisions = edit_transcript(data, transcript_cache_key, audio_id)
-        st.download_button(
+
+        bar = st.columns([2, 2, 2, 1])
+        bar[0].download_button(
             "导出校订后的 transcript.json",
             data=json.dumps(corrected_data, ensure_ascii=False, indent=2).encode("utf-8"),
             file_name="transcript_corrected.json",
             mime="application/json",
+            use_container_width=True,
             key=f"dl_transcript::{transcript_cache_key}",
         )
-        st.markdown(f"**修订记录：{len(transcript_revisions)} 条**")
+        bar[1].caption(f"修订记录：{len(transcript_revisions)} 条")
         if transcript_revisions:
-            st.dataframe(pd.DataFrame(transcript_revisions), hide_index=True)
-            st.download_button(
+            bar[2].download_button(
                 "导出转录修订 CSV",
                 pd.DataFrame(transcript_revisions).to_csv(index=False).encode("utf-8-sig"),
                 file_name="transcript_revisions.csv",
                 mime="text/csv",
+                use_container_width=True,
                 key=f"dl_trev::{transcript_cache_key}",
             )
-            if st.button("清空转录修订", key=f"clear_t::{transcript_cache_key}"):
+            if bar[3].button("清空", key=f"clear_t::{transcript_cache_key}",
+                             use_container_width=True):
                 st.session_state[f"tlog::{transcript_cache_key}"] = []
                 st.rerun()
+            with st.expander(f"查看修订明细（{len(transcript_revisions)} 条）"):
+                st.dataframe(pd.DataFrame(transcript_revisions), hide_index=True, height=200)
 
-    if audio_src:
-        render(corrected_data, audio_src, edited_minutes, names)
-    else:
-        st.info("选择或上传音频后即可回听。")
+    with player_slot:
+        if audio_src:
+            render(corrected_data, audio_src, edited_minutes, names)
+        else:
+            st.info("选择或上传音频后即可回听。")
 
-    st.divider()
-    st.caption("改名映射可导出，供纪要中的负责人字段使用。")
-    mapping = {"audio_id": (data.get("audio") or {}).get("audio_id"), "names": names}
-    st.download_button("导出说话人映射 JSON",
-                       data=json.dumps(mapping, ensure_ascii=False, indent=2).encode("utf-8"),
-                       file_name="speaker_names.json", mime="application/json")
+    with st.expander("导出说话人映射"):
+        st.caption("改名后的映射可导出，供纪要中的负责人字段复用。")
+        mapping = {"audio_id": (data.get("audio") or {}).get("audio_id"), "names": names}
+        st.download_button("导出 speaker_names.json",
+                           data=json.dumps(mapping, ensure_ascii=False, indent=2).encode("utf-8"),
+                           file_name="speaker_names.json", mime="application/json")
+
+
+def main() -> None:
+    st.set_page_config(page_title="会议纪要助手 · 回听台", layout="wide")
+    render_page()
 
 
 if __name__ == "__main__":
