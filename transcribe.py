@@ -29,10 +29,52 @@ import time
 import wave
 from pathlib import Path
 
+from zh_text import available as zh_available
+from zh_text import to_simplified
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 WORKSPACE_DIR = SCRIPT_DIR.parent
 MODEL_DIR = SCRIPT_DIR / "models"
 DEFAULT_OUTPUT = SCRIPT_DIR / "outputs" / "transcript" / "transcript.json"
+
+
+def resolve_model_path(name: str) -> str:
+    """优先直接用 models/ 下已下载的快照目录。
+
+    faster-whisper 传模型名时，huggingface_hub 仍会联网校验 revision，断网或
+    代理不通会直接抛 ProxyError。传本地目录可以完全跳过这一步。
+    """
+    local = Path(name)
+    if local.is_dir():
+        return str(local)
+    snapshot_root = MODEL_DIR / f"models--Systran--faster-whisper-{name}" / "snapshots"
+    if snapshot_root.is_dir():
+        ready = [p for p in snapshot_root.iterdir() if (p / "model.bin").is_file()]
+        if ready:
+            return str(sorted(ready)[-1])
+    return name
+
+
+# Whisper 在静音或噪声上会凭空编出来的常见句子，多见于视频、字幕类语料
+HALLUCINATION_PATTERNS = (
+    "字幕by", "字幕由", "字幕提供", "字幕制作", "字幕组", "中文字幕", "amara.org",
+    "请订阅", "订阅频道", "订阅", "点赞", "转发", "本视频", "视频来源",
+    "感谢观看", "谢谢观看", "谢谢收看", "收看", "未完待续",
+    "明镜与点点", "ming pao", "subscribe",
+)
+
+
+def is_hallucination(text: str) -> bool:
+    """判断是不是典型的 whisper 幻觉输出。"""
+    normalized = text.strip().lower()
+    if not normalized:
+        return True
+    if any(pattern in normalized for pattern in HALLUCINATION_PATTERNS):
+        return True
+    # 同一两个字反复堆出来的，如"零零零零零零零零"
+    if len(normalized) >= 8 and len(set(normalized)) <= 2:
+        return True
+    return False
 
 INSTALL_HINT = """未安装 faster-whisper，无法进行识别。
 
@@ -57,6 +99,10 @@ def parse_args() -> argparse.Namespace:
                         help="领域热词，用逗号分隔，例如：小岚,南侧风扇,预加重")
     parser.add_argument("--initial-prompt", dest="initial_prompt", default="",
                         help="识别提示词，可引导简体中文输出")
+    parser.add_argument("--simplify", action="store_true", default=True,
+                        help="把繁体输出转成简体，默认开启")
+    parser.add_argument("--no-simplify", dest="simplify", action="store_false",
+                        help="保留模型原始输出，不做繁简转换")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help="transcript.json 输出路径")
     return parser.parse_args()
 
@@ -183,6 +229,10 @@ def main() -> int:
 
     args = parse_args()
 
+    if args.simplify and not zh_available():
+        print("[warn] 未安装 zhconv，繁简转换不可用：pip install zhconv==1.4.3",
+              file=sys.stderr)
+
     audio = (args.audio or find_default_audio())
     if audio is None:
         print("未找到可用的 WAV 文件，请用 --audio 指定录音。", file=sys.stderr)
@@ -203,10 +253,11 @@ def main() -> int:
     hotwords = parse_hotwords(args.hotwords)
 
     print(f"音频：{audio}")
-    print(f"加载模型：{args.model} / device={device} / compute_type={compute_type}")
+    model_path = resolve_model_path(args.model)
+    print(f"加载模型：{model_path} / device={device} / compute_type={compute_type}")
     if hotwords:
         print(f"热词：{'、'.join(hotwords)}")
-    model = WhisperModel(args.model, device=device, compute_type=compute_type,
+    model = WhisperModel(model_path, device=device, compute_type=compute_type,
                          download_root=str(MODEL_DIR))
 
     transcribe_options = {
@@ -233,8 +284,8 @@ def main() -> int:
 
     records: list[dict] = []
     for index, segment in enumerate(segments, start=1):
-        text = segment.text.strip()
-        if not text:
+        text = to_simplified(segment.text.strip(), args.simplify)
+        if not text or is_hallucination(text):
             continue
         records.append({
             "seg_id": f"seg_{index:03d}",

@@ -5,6 +5,12 @@ torch==2.5.1+cu121
 numpy==1.26.4
 scipy==1.13.1
 
+# 实时采集（同一个 yolov8 环境，sounddevice 自带 PortAudio）
+sounddevice==0.5.1
+
+# 繁简转换（Whisper 中文会夹杂繁体，统一转简体）
+zhconv==1.4.3
+
 # Streamlit 回听界面（Python 3.13 独立环境）
 # streamlit==1.58.0
 # pandas==3.0.3
