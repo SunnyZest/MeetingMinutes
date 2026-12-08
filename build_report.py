@@ -33,6 +33,8 @@ def collect() -> list[dict]:
         transcript = folder / "transcript.json"
         diarization = folder / "diarization.json"
         hotword = folder / "hotword_report.json"
+        rule_minutes = folder / "minutes.json"
+        llm_minutes = folder / "minutes_llm.json"
         if not (evaluation.is_file() and transcript.is_file()):
             continue
         ev = load(evaluation)
@@ -63,9 +65,19 @@ def collect() -> list[dict]:
             "target_b": None,
             "normal_a": None,
             "normal_b": None,
+            "rule_counts": None,
+            "llm_counts": None,
+            "llm_mode": None,
+            "medium_cer": None,
+            "medium_rtf": None,
         }
         if diarization.is_file():
             row["silhouette"] = (load(diarization).get("params") or {}).get("silhouette")
+        medium_eval = folder / "evaluation_medium.json"
+        if medium_eval.is_file():
+            mev = load(medium_eval)
+            row["medium_cer"] = mev["asr"]["cer"]
+            row["medium_rtf"] = mev["asr"].get("rtf")
         if hotword.is_file():
             hot = load(hotword)
             row["hotword_a"] = hot["a"]["overall"]["cer"]
@@ -74,6 +86,21 @@ def collect() -> list[dict]:
             row["target_b"] = hot["comparison"]["target_cer"]["b"]
             row["normal_a"] = hot["comparison"]["normal_cer"]["a"]
             row["normal_b"] = hot["comparison"]["normal_cer"]["b"]
+        if rule_minutes.is_file():
+            rule = load(rule_minutes)
+            row["rule_counts"] = {
+                "decisions": len(rule.get("decisions", [])),
+                "action_items": len(rule.get("action_items", [])),
+                "open_questions": len(rule.get("open_questions", [])),
+            }
+        if llm_minutes.is_file():
+            llm = load(llm_minutes)
+            row["llm_counts"] = {
+                "decisions": len(llm.get("decisions", [])),
+                "action_items": len(llm.get("action_items", [])),
+                "open_questions": len(llm.get("open_questions", [])),
+            }
+            row["llm_mode"] = (llm.get("generator") or {}).get("mode")
         rows.append(row)
     return rows
 
@@ -85,6 +112,7 @@ def write_csv(rows: list[dict]) -> None:
         "model", "device", "compute_type", "speaker_accuracy",
         "speaker_weighted", "reference_turns", "correct_turns", "silhouette",
         "hotword_a", "hotword_b", "target_a", "target_b", "normal_a", "normal_b",
+        "rule_counts", "llm_counts", "llm_mode", "medium_cer", "medium_rtf",
     ]
     with SUMMARY_CSV.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
@@ -177,6 +205,51 @@ def markdown(rows: list[dict]) -> str:
 
     lines += [
         "",
+        "## 模型对照（small vs medium）",
+        "",
+        "| 数据 | small CER | medium CER | 差值 | small RTF | medium RTF |",
+        "|---|---|---|---|---|---|",
+    ]
+    medium_rows = [row for row in rows if row.get("medium_cer") is not None]
+    for row in medium_rows:
+        delta = row["medium_cer"] - row["cer"]
+        sign = "+" if delta >= 0 else ""
+        lines.append(
+            f"| {row['audio_id']} | {pct(row['cer'])} | {pct(row['medium_cer'])} | "
+            f"{sign}{delta * 100:.2f} 个点 | "
+            f"{row['rtf'] if row['rtf'] is not None else '—'} | "
+            f"{row['medium_rtf'] if row['medium_rtf'] is not None else '—'} |"
+        )
+    if not medium_rows:
+        lines.append("| — | — | — | — | — | — |")
+
+    lines += [
+        "",
+        "## 纪要对照（规则版 vs LLM 版）",
+        "",
+        "| 数据 | 规则版 决定/待办/待确认 | LLM 版 决定/待办/待确认 | LLM 状态 |",
+        "|---|---|---|---|",
+    ]
+    for row in rows:
+        if row["rule_counts"] is None and row["llm_counts"] is None:
+            continue
+        rule = row["rule_counts"]
+        llm = row["llm_counts"]
+        rule_text = (
+            f"{rule['decisions']}/{rule['action_items']}/{rule['open_questions']}"
+            if rule else "—"
+        )
+        llm_text = (
+            f"{llm['decisions']}/{llm['action_items']}/{llm['open_questions']}"
+            if llm else "—"
+        )
+        lines.append(
+            f"| {row['audio_id']} | {rule_text} | {llm_text} | "
+            f"{row['llm_mode'] or '未运行'} |"
+        )
+
+    lines += [
+        "",
         "## 结论",
         "",
         "- dev（meeting_01）CER 28.48%，说话人轮次 72.73%，按时长 79.66%。",
@@ -185,7 +258,22 @@ def markdown(rows: list[dict]) -> str:
         "- 热词在 dev 上整体变差（28.48% → 32.45%），在 test 上整体变好（41.99% → 35.91%）。",
         "- 两组普通句 CER 都上升，说明热词有副作用，不能只报收益。",
         "- test 普通句 CER 超过 100%，原因是插入多，属于识别结果比参考更长。",
-        "- LLM 纪要对照本轮未运行，`minutes.json` 目前只有规则版。",
+        "- LLM 纪要已用本地 `qwen2.5:7b` 跑通，dev/test 都返回合法 JSON 并通过校验。",
+        "- LLM 抽取偏保守，dev 只给 1 条待确认，漏掉 `seg_007` 的明确结论；test 把“画”概括成“礼物”，属于合理概括但不是原文。",
+    ]
+
+    if medium_rows:
+        better = [row["audio_id"] for row in medium_rows if row["medium_cer"] < row["cer"]]
+        worse = [row["audio_id"] for row in medium_rows if row["medium_cer"] >= row["cer"]]
+        parts = []
+        if better:
+            parts.append(f"在 {', '.join(better)} 上 CER 下降")
+        if worse:
+            parts.append(f"在 {', '.join(worse)} 上 CER 没有改善")
+        lines.append(f"- 模型对照：medium {'，'.join(parts)}。代价是 RTF 约为 small 的 2–3 倍，"
+                     "说明换模型要看样本难度，不能无条件替换。")
+
+    lines += [
         "",
         "## 明细文件",
         "",

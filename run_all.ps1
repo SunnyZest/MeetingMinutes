@@ -30,6 +30,10 @@ foreach ($id in @("meeting_01", "meeting_02")) {
     & $py speaker_attribution.py --transcript "$out\transcript_hotword.json" --num-speakers 3 --output "$out\transcript_hotword_with_speaker.json" --turns-output "$out\diarization_hotword.json"
     & $py evaluate.py --transcript "$out\transcript_hotword_with_speaker.json" --reference "data\ref\$id.json" --turns "$out\diarization_hotword.json" --output "$out\evaluation_hotword.json"
     & $py hotword_report.py --a "$out\transcript.json" --b "$out\transcript_hotword.json" --reference "data\ref\$id.json" --terms $terms --confusions $confusions --output "$out\hotword_report.json"
+
+    Write-Host "== $id medium =="
+    & $py transcribe.py --audio "data\raw\$id.wav" --model medium --language zh --output "$out\transcript_medium.json"
+    & $py evaluate.py --transcript "$out\transcript_medium.json" --reference "data\ref\$id.json" --output "$out\evaluation_medium.json"
 }
 
 Write-Host "== report =="
