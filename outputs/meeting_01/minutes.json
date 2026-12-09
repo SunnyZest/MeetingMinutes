@@ -1,0 +1,40 @@
+{
+  "schema_version": "1.0",
+  "audio_id": "meeting_01",
+  "generator": {
+    "mode": "rule",
+    "model": null,
+    "prompt_version": null,
+    "temperature": 0,
+    "created_at": "2026-12-09T16:18:23"
+  },
+  "decisions": [
+    {
+      "text": "我觉得咱们这个目标人群可以不用定的那么确定",
+      "source_ids": [
+        "seg_007"
+      ]
+    }
+  ],
+  "action_items": [
+    {
+      "task": "首先咱们确认一下咱们这个产品的目标",
+      "owner": "SPEAKER_00",
+      "due": "待确认",
+      "source_ids": [
+        "seg_003"
+      ]
+    }
+  ],
+  "open_questions": [],
+  "validation": {
+    "ok": true,
+    "issues": [],
+    "rejected": [],
+    "counts": {
+      "decisions": 1,
+      "action_items": 1,
+      "open_questions": 0
+    }
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "schema_version": "1.0",
+  "audio_id": "meeting_02",
+  "generator": {
+    "mode": "rule",
+    "model": null,
+    "prompt_version": null,
+    "temperature": 0,
+    "created_at": "2026-12-09T16:19:01"
+  },
+  "decisions": [],
+  "action_items": [],
+  "open_questions": [],
+  "validation": {
+    "ok": true,
+    "issues": [],
+    "rejected": [],
+    "counts": {
+      "decisions": 0,
+      "action_items": 0,
+      "open_questions": 0
+    }
+  }
+}

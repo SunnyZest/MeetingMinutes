@@ -1,0 +1,473 @@
+{
+  "reference": "data\\ref\\meeting_02.json",
+  "files": {
+    "a": "D:\\ayuyin\\MeetingMinutes\\outputs\\meeting_02\\transcript.json",
+    "b": "D:\\ayuyin\\MeetingMinutes\\outputs\\meeting_02\\transcript_hotword.json"
+  },
+  "terms": [
+    "礼品",
+    "画框",
+    "贺卡",
+    "保温杯",
+    "零食",
+    "按摩"
+  ],
+  "near_terms": [
+    "礼物",
+    "框儿",
+    "零时",
+    "按摸"
+  ],
+  "confusions": {
+    "礼品": [
+      "礼平"
+    ],
+    "画框": [
+      "画况"
+    ],
+    "贺卡": [
+      "贺咔"
+    ],
+    "保温杯": [
+      "宝文碑"
+    ],
+    "零食": [
+      "零时"
+    ],
+    "按摩": [
+      "按摸"
+    ]
+  },
+  "a": {
+    "overall": {
+      "substitutions": 31,
+      "deletions": 105,
+      "insertions": 3,
+      "errors": 139,
+      "reference_chars": 362,
+      "cer": 0.384
+    },
+    "classes": {
+      "target": {
+        "segments": 3,
+        "errors": 38,
+        "reference_chars": 161,
+        "cer": 0.236
+      },
+      "near": {
+        "segments": 2,
+        "errors": 12,
+        "reference_chars": 69,
+        "cer": 0.1739
+      },
+      "normal": {
+        "segments": 9,
+        "errors": 92,
+        "reference_chars": 132,
+        "cer": 0.697
+      }
+    },
+    "term_hits": {
+      "礼品": {
+        "reference": 0,
+        "hypothesis": 0
+      },
+      "画框": {
+        "reference": 0,
+        "hypothesis": 0
+      },
+      "贺卡": {
+        "reference": 1,
+        "hypothesis": 0
+      },
+      "保温杯": {
+        "reference": 1,
+        "hypothesis": 0
+      },
+      "零食": {
+        "reference": 1,
+        "hypothesis": 1
+      },
+      "按摩": {
+        "reference": 1,
+        "hypothesis": 1
+      }
+    },
+    "wrong_forms": {
+      "礼品": {
+        "礼平": 0
+      },
+      "画框": {
+        "画况": 0
+      },
+      "贺卡": {
+        "贺咔": 0
+      },
+      "保温杯": {
+        "宝文碑": 1
+      },
+      "零食": {
+        "零时": 0
+      },
+      "按摩": {
+        "按摸": 0
+      }
+    },
+    "false_hits": {
+      "total": 0,
+      "by_term": {
+        "礼品": 0,
+        "画框": 0,
+        "贺卡": 0,
+        "保温杯": 0,
+        "零食": 0,
+        "按摩": 0
+      }
+    },
+    "segments": {
+      "target": [
+        {
+          "start": 5.66,
+          "end": 18.84,
+          "reference": "哦可以然后还可以像如果要是家长送比方说因为老师嘛然后一天上课要讲很多话比方说保温杯啊或者是提提神补脑的比方说三只松鼠这种零食",
+          "hypothesis": "可以然后还可以像如果要是家长送表说因为老师嘛然后一天上课要讲很多话比如说宝文碑呀或者是踢一踢身肚脑的比如说三中宗属这种零食",
+          "errors": 17,
+          "reference_chars": 62
+        },
+        {
+          "start": 19.21,
+          "end": 27.75,
+          "reference": "我觉得可能都可以选择然后还有像小型的按摩的这方面的不用特别大就很小就一百一百一一两百块钱",
+          "hypothesis": "我觉得可能都可以选择然后还有像小型的按摩的这方面的不一定特别大这很小就一两百块钱",
+          "errors": 8,
+          "reference_chars": 44
+        },
+        {
+          "start": 48.81,
+          "end": 59.62,
+          "reference": "我觉得像像像我觉得上一二小级的那种的那就由由由家长来代去送做一贺卡这种的就可以但也不能说我上一二年级我不送了这",
+          "hypothesis": "五年级我觉得上一二小级的那种那就由由家长来再去送做一颗卡这种的就可以但你不能说上一二年级我不送了",
+          "errors": 13,
+          "reference_chars": 55
+        }
+      ],
+      "near": [
+        {
+          "start": 0.83,
+          "end": 5.39,
+          "reference": "画了一个画儿然后让家长买一个比较精美的框儿给裱起来",
+          "hypothesis": "刷一个画然后让家长买一个比较精美的画给表起来",
+          "errors": 6,
+          "reference_chars": 25
+        },
+        {
+          "start": 27.75,
+          "end": 36.28,
+          "reference": "然后像这种礼物呢我觉得可以由家长来去送如果孩子有点太太明显了如果拿到学校就有点儿太明显了",
+          "hypothesis": "然后像这种礼物呢我觉得可以由家长来去送如果孩子有点太太明显若来的学校就有点太明显了",
+          "errors": 6,
+          "reference_chars": 44
+        }
+      ],
+      "normal": [
+        {
+          "start": 0.0,
+          "end": 2.1,
+          "reference": "我觉得双我觉得是双份儿然后让自个儿的孩子做一个手工或者画个画儿做一个手工创意这方面的对",
+          "hypothesis": "",
+          "errors": 43,
+          "reference_chars": 43
+        },
+        {
+          "start": 12.84,
+          "end": 13.13,
+          "reference": "嗯",
+          "hypothesis": "",
+          "errors": 1,
+          "reference_chars": 1
+        },
+        {
+          "start": 21.19,
+          "end": 21.64,
+          "reference": "嗯",
+          "hypothesis": "",
+          "errors": 1,
+          "reference_chars": 1
+        },
+        {
+          "start": 30.46,
+          "end": 30.94,
+          "reference": "嗯",
+          "hypothesis": "",
+          "errors": 1,
+          "reference_chars": 1
+        },
+        {
+          "start": 36.75,
+          "end": 50.28,
+          "reference": "这个孩子呀嗯小孩儿分咱们这孩子大小那个太小的小孩儿就没必要送了太小的你你上一二年级他还不懂得那么多是吧四五年级",
+          "hypothesis": "这个孩子呀那小孩分咱们这孩子大小太小的小孩都没必要送太小的一上一二年级他不懂的那么多是吧我觉得像",
+          "errors": 15,
+          "reference_chars": 55
+        },
+        {
+          "start": 37.88,
+          "end": 38.22,
+          "reference": "嗯",
+          "hypothesis": "",
+          "errors": 1,
+          "reference_chars": 1
+        },
+        {
+          "start": 48.09,
+          "end": 48.5,
+          "reference": "嗯",
+          "hypothesis": "",
+          "errors": 1,
+          "reference_chars": 1
+        },
+        {
+          "start": 49.83,
+          "end": 50.17,
+          "reference": "对",
+          "hypothesis": "",
+          "errors": 1,
+          "reference_chars": 1
+        },
+        {
+          "start": 59.52,
+          "end": 60.0,
+          "reference": "一二年级小孩儿他可以你叫给老给老师那个画个那个画个画个画",
+          "hypothesis": "",
+          "errors": 28,
+          "reference_chars": 28
+        }
+      ]
+    }
+  },
+  "b": {
+    "overall": {
+      "substitutions": 30,
+      "deletions": 104,
+      "insertions": 5,
+      "errors": 139,
+      "reference_chars": 362,
+      "cer": 0.384
+    },
+    "classes": {
+      "target": {
+        "segments": 3,
+        "errors": 57,
+        "reference_chars": 161,
+        "cer": 0.354
+      },
+      "near": {
+        "segments": 2,
+        "errors": 10,
+        "reference_chars": 69,
+        "cer": 0.1449
+      },
+      "normal": {
+        "segments": 9,
+        "errors": 92,
+        "reference_chars": 132,
+        "cer": 0.697
+      }
+    },
+    "term_hits": {
+      "礼品": {
+        "reference": 0,
+        "hypothesis": 0
+      },
+      "画框": {
+        "reference": 0,
+        "hypothesis": 0
+      },
+      "贺卡": {
+        "reference": 1,
+        "hypothesis": 1
+      },
+      "保温杯": {
+        "reference": 1,
+        "hypothesis": 1
+      },
+      "零食": {
+        "reference": 1,
+        "hypothesis": 1
+      },
+      "按摩": {
+        "reference": 1,
+        "hypothesis": 1
+      }
+    },
+    "wrong_forms": {
+      "礼品": {
+        "礼平": 0
+      },
+      "画框": {
+        "画况": 0
+      },
+      "贺卡": {
+        "贺咔": 0
+      },
+      "保温杯": {
+        "宝文碑": 0
+      },
+      "零食": {
+        "零时": 0
+      },
+      "按摩": {
+        "按摸": 0
+      }
+    },
+    "false_hits": {
+      "total": 0,
+      "by_term": {
+        "礼品": 0,
+        "画框": 0,
+        "贺卡": 0,
+        "保温杯": 0,
+        "零食": 0,
+        "按摩": 0
+      }
+    },
+    "segments": {
+      "target": [
+        {
+          "start": 5.66,
+          "end": 18.84,
+          "reference": "哦可以然后还可以像如果要是家长送比方说因为老师嘛然后一天上课要讲很多话比方说保温杯啊或者是提提神补脑的比方说三只松鼠这种零食",
+          "hypothesis": "可以然后还刻意像如果要是家长送表人说因为老师嘛然后一天上课要讲很多话比如说保温杯啊或者是踢一踢身肚脑的比如说咱这种松鼠这种零食我觉得可能都可以选择",
+          "errors": 25,
+          "reference_chars": 62
+        },
+        {
+          "start": 19.21,
+          "end": 27.75,
+          "reference": "我觉得可能都可以选择然后还有像小型的按摩的这方面的不用特别大就很小就一百一百一一两百块钱",
+          "hypothesis": "然后还有像小型的按摩的这方面的不一定特别大这很小就是一两百块钱",
+          "errors": 18,
+          "reference_chars": 44
+        },
+        {
+          "start": 48.81,
+          "end": 59.62,
+          "reference": "我觉得像像像我觉得上一二小级的那种的那就由由由家长来代去送做一贺卡这种的就可以但也不能说我上一二年级我不送了这",
+          "hypothesis": "我觉得像五年级我觉得上一二小级的那种就由家长来去送贺卡这种的就可以但你不能说以后上一二年级我不送了",
+          "errors": 14,
+          "reference_chars": 55
+        }
+      ],
+      "near": [
+        {
+          "start": 0.83,
+          "end": 5.39,
+          "reference": "画了一个画儿然后让家长买一个比较精美的框儿给裱起来",
+          "hypothesis": "画一个画然后让家长买一个比较精美的画给表起来",
+          "errors": 5,
+          "reference_chars": 25
+        },
+        {
+          "start": 27.75,
+          "end": 36.28,
+          "reference": "然后像这种礼物呢我觉得可以由家长来去送如果孩子有点太太明显了如果拿到学校就有点儿太明显了",
+          "hypothesis": "然后像这种礼物呢我觉得可以由家长来去送如果孩子有点太明显若拿到学校就有点太明显了",
+          "errors": 5,
+          "reference_chars": 44
+        }
+      ],
+      "normal": [
+        {
+          "start": 0.0,
+          "end": 2.1,
+          "reference": "我觉得双我觉得是双份儿然后让自个儿的孩子做一个手工或者画个画儿做一个手工创意这方面的对",
+          "hypothesis": "",
+          "errors": 43,
+          "reference_chars": 43
+        },
+        {
+          "start": 12.84,
+          "end": 13.13,
+          "reference": "嗯",
+          "hypothesis": "",
+          "errors": 1,
+          "reference_chars": 1
+        },
+        {
+          "start": 21.19,
+          "end": 21.64,
+          "reference": "嗯",
+          "hypothesis": "",
+          "errors": 1,
+          "reference_chars": 1
+        },
+        {
+          "start": 30.46,
+          "end": 30.94,
+          "reference": "嗯",
+          "hypothesis": "",
+          "errors": 1,
+          "reference_chars": 1
+        },
+        {
+          "start": 36.75,
+          "end": 50.28,
+          "reference": "这个孩子呀嗯小孩儿分咱们这孩子大小那个太小的小孩儿就没必要送了太小的你你上一二年级他还不懂得那么多是吧四五年级",
+          "hypothesis": "这个孩子啊这小孩分咱们这孩子大小因为太小的小孩都没必要送了太小的已经上一二年级他不懂的那么多是吧",
+          "errors": 15,
+          "reference_chars": 55
+        },
+        {
+          "start": 37.88,
+          "end": 38.22,
+          "reference": "嗯",
+          "hypothesis": "",
+          "errors": 1,
+          "reference_chars": 1
+        },
+        {
+          "start": 48.09,
+          "end": 48.5,
+          "reference": "嗯",
+          "hypothesis": "",
+          "errors": 1,
+          "reference_chars": 1
+        },
+        {
+          "start": 49.83,
+          "end": 50.17,
+          "reference": "对",
+          "hypothesis": "",
+          "errors": 1,
+          "reference_chars": 1
+        },
+        {
+          "start": 59.52,
+          "end": 60.0,
+          "reference": "一二年级小孩儿他可以你叫给老给老师那个画个那个画个画个画",
+          "hypothesis": "",
+          "errors": 28,
+          "reference_chars": 28
+        }
+      ]
+    }
+  },
+  "comparison": {
+    "target_cer": {
+      "a": 0.236,
+      "b": 0.354
+    },
+    "near_cer": {
+      "a": 0.1739,
+      "b": 0.1449
+    },
+    "normal_cer": {
+      "a": 0.697,
+      "b": 0.697
+    },
+    "false_hits": {
+      "a": 0,
+      "b": 0
+    }
+  }
+}

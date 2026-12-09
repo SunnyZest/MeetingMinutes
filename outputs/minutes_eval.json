@@ -1,0 +1,1034 @@
+[
+  {
+    "audio_id": "meeting_01",
+    "minutes_file": "outputs\\meeting_01\\minutes_general.json",
+    "generator": {
+      "mode": "api",
+      "model": "deepseek-flash",
+      "prompt_version": "minutes-v1",
+      "temperature": 0,
+      "created_at": "2026-12-09T16:00:45",
+      "endpoint": "https://api.deepseek.com",
+      "prompt_mode": "general"
+    },
+    "counts": {
+      "decisions": 1,
+      "action_items": 0,
+      "open_questions": 1
+    },
+    "locatable": {
+      "ok": 0,
+      "total": 2
+    },
+    "fact_support": {
+      "rate": 0.0,
+      "ok": 0,
+      "total": 2
+    },
+    "coverage": {
+      "rate": 1.0,
+      "ok": 3,
+      "total": 3
+    },
+    "action_fields": {
+      "task": 0.0,
+      "owner": 0.0,
+      "due": 0.0,
+      "all": 0.0,
+      "count": 0
+    },
+    "details": {
+      "support": [
+        {
+          "section": "decisions",
+          "text": "产品目标人群不严格限定为老年人或年轻人，范围放宽，覆盖更广人群",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        },
+        {
+          "section": "open_questions",
+          "text": "目标人群的具体范围及针对性策略尚未明确",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        }
+      ],
+      "coverage": [
+        {
+          "id": "k1",
+          "type": "decision",
+          "point": "目标人群不必定得太窄，覆盖面要广",
+          "matched": "产品目标人群不严格限定为老年人或年轻人，范围放宽，覆盖更广人群",
+          "score": 0.667,
+          "covered": true
+        },
+        {
+          "id": "k2",
+          "type": "decision",
+          "point": "因为外观设计时尚，不用界定在老年人和年轻人之间",
+          "matched": "产品目标人群不严格限定为老年人或年轻人，范围放宽，覆盖更广人群",
+          "score": 0.5,
+          "covered": true
+        },
+        {
+          "id": "k3",
+          "type": "open",
+          "point": "是否要按年龄段做针对性细分",
+          "matched": "目标人群的具体范围及针对性策略尚未明确",
+          "score": 0.5,
+          "covered": true
+        }
+      ],
+      "actions": []
+    },
+    "label": "A-meeting_01"
+  },
+  {
+    "audio_id": "meeting_01",
+    "minutes_file": "outputs\\meeting_01\\minutes_sourced.json",
+    "generator": {
+      "mode": "api",
+      "model": "deepseek-flash",
+      "prompt_version": "minutes-v1",
+      "temperature": 0,
+      "created_at": "2026-12-09T16:00:50",
+      "endpoint": "https://api.deepseek.com",
+      "prompt_mode": "sourced"
+    },
+    "counts": {
+      "decisions": 1,
+      "action_items": 0,
+      "open_questions": 1
+    },
+    "locatable": {
+      "ok": 2,
+      "total": 2
+    },
+    "fact_support": {
+      "rate": 0.5,
+      "ok": 1,
+      "total": 2
+    },
+    "coverage": {
+      "rate": 1.0,
+      "ok": 3,
+      "total": 3
+    },
+    "action_fields": {
+      "task": 0.0,
+      "owner": 0.0,
+      "due": 0.0,
+      "all": 0.0,
+      "count": 0
+    },
+    "details": {
+      "support": [
+        {
+          "section": "decisions",
+          "text": "目标人群范围应适当扩大，不局限于老年人或年轻人，以覆盖更广的人群",
+          "source_ids": [
+            "seg_007",
+            "seg_012",
+            "seg_013",
+            "seg_015"
+          ],
+          "source_exists": true,
+          "char_overlap": 0.68,
+          "supported": true
+        },
+        {
+          "section": "open_questions",
+          "text": "产品目标人群/客户群的具体界定仍需明确：是采用更宽泛的人群覆盖，还是需要更有针对性",
+          "source_ids": [
+            "seg_003",
+            "seg_004",
+            "seg_016",
+            "seg_018"
+          ],
+          "source_exists": true,
+          "char_overlap": 0.516,
+          "supported": false
+        }
+      ],
+      "coverage": [
+        {
+          "id": "k1",
+          "type": "decision",
+          "point": "目标人群不必定得太窄，覆盖面要广",
+          "matched": "目标人群范围应适当扩大，不局限于老年人或年轻人，以覆盖更广的人群",
+          "score": 0.667,
+          "covered": true
+        },
+        {
+          "id": "k2",
+          "type": "decision",
+          "point": "因为外观设计时尚，不用界定在老年人和年轻人之间",
+          "matched": "目标人群范围应适当扩大，不局限于老年人或年轻人，以覆盖更广的人群",
+          "score": 0.5,
+          "covered": true
+        },
+        {
+          "id": "k3",
+          "type": "open",
+          "point": "是否要按年龄段做针对性细分",
+          "matched": "产品目标人群/客户群的具体界定仍需明确：是采用更宽泛的人群覆盖，还是需要更有针对性",
+          "score": 0.5,
+          "covered": true
+        }
+      ],
+      "actions": []
+    },
+    "label": "B-meeting_01"
+  },
+  {
+    "audio_id": "meeting_02",
+    "minutes_file": "outputs\\meeting_02\\minutes_general.json",
+    "generator": {
+      "mode": "api",
+      "model": "deepseek-flash",
+      "prompt_version": "minutes-v1",
+      "temperature": 0,
+      "created_at": "2026-12-09T16:01:01",
+      "endpoint": "https://api.deepseek.com",
+      "prompt_mode": "general"
+    },
+    "counts": {
+      "decisions": 3,
+      "action_items": 2,
+      "open_questions": 3
+    },
+    "locatable": {
+      "ok": 0,
+      "total": 8
+    },
+    "fact_support": {
+      "rate": 0.0,
+      "ok": 0,
+      "total": 8
+    },
+    "coverage": {
+      "rate": 0.4,
+      "ok": 2,
+      "total": 5
+    },
+    "action_fields": {
+      "task": 0.0,
+      "owner": 0.0,
+      "due": 0.0,
+      "all": 0.0,
+      "count": 0
+    },
+    "details": {
+      "support": [
+        {
+          "section": "decisions",
+          "text": "礼物由家长来送，避免孩子直接送到学校太明显",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        },
+        {
+          "section": "decisions",
+          "text": "年龄太小的孩子（如一二年级）没必要送礼，可由家长送卡片",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        },
+        {
+          "section": "decisions",
+          "text": "小型按摩类等礼物不一定特别大，价格在一两百块钱左右可作为考虑方向",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        },
+        {
+          "section": "action_items",
+          "text": "让家长买一幅比较精美的画并装裱起来",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        },
+        {
+          "section": "action_items",
+          "text": "一二年级由家长送卡片",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        },
+        {
+          "section": "open_questions",
+          "text": "具体选择哪种礼物（画、零食、小型按摩器等）尚未确定",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        },
+        {
+          "section": "open_questions",
+          "text": "五年级等较大孩子是否送礼、如何送尚未明确",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        },
+        {
+          "section": "open_questions",
+          "text": "低年级不送礼、由家长送卡片的安排是否统一执行尚未明确",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        }
+      ],
+      "coverage": [
+        {
+          "id": "k1",
+          "type": "decision",
+          "point": "让孩子做手工或画画，家长买精美画框裱起来",
+          "matched": "年龄太小的孩子（如一二年级）没必要送礼，可由家长送卡片",
+          "score": 0.186,
+          "covered": false
+        },
+        {
+          "id": "k2",
+          "type": "decision",
+          "point": "备选礼物：保温杯、提神补脑的零食（如三只松鼠）",
+          "matched": "礼物由家长来送，避免孩子直接送到学校太明显",
+          "score": 0.103,
+          "covered": false
+        },
+        {
+          "id": "k3",
+          "type": "decision",
+          "point": "备选礼物：小型按摩器，一两百块钱",
+          "matched": "小型按摩类等礼物不一定特别大，价格在一两百块钱左右可作为考虑方向",
+          "score": 1.0,
+          "covered": true
+        },
+        {
+          "id": "k4",
+          "type": "decision",
+          "point": "礼物由家长送，避免孩子拿到学校太明显",
+          "matched": "礼物由家长来送，避免孩子直接送到学校太明显",
+          "score": 1.0,
+          "covered": true
+        },
+        {
+          "id": "k5",
+          "type": "open",
+          "point": "按孩子年龄区分：一二年级以贺卡为主，四五年级可送",
+          "matched": "五年级等较大孩子是否送礼、如何送尚未明确",
+          "score": 0.195,
+          "covered": false
+        }
+      ],
+      "actions": []
+    },
+    "label": "A-meeting_02"
+  },
+  {
+    "audio_id": "meeting_02",
+    "minutes_file": "outputs\\meeting_02\\minutes_sourced.json",
+    "generator": {
+      "mode": "api",
+      "model": "deepseek-flash",
+      "prompt_version": "minutes-v1",
+      "temperature": 0,
+      "created_at": "2026-12-09T16:01:09",
+      "endpoint": "https://api.deepseek.com",
+      "prompt_mode": "sourced"
+    },
+    "counts": {
+      "decisions": 2,
+      "action_items": 2,
+      "open_questions": 2
+    },
+    "locatable": {
+      "ok": 6,
+      "total": 6
+    },
+    "fact_support": {
+      "rate": 0.6667,
+      "ok": 4,
+      "total": 6
+    },
+    "coverage": {
+      "rate": 0.2,
+      "ok": 1,
+      "total": 5
+    },
+    "action_fields": {
+      "task": 0.0,
+      "owner": 0.0,
+      "due": 0.0,
+      "all": 0.0,
+      "count": 0
+    },
+    "details": {
+      "support": [
+        {
+          "section": "decisions",
+          "text": "礼物可由家长来送，避免孩子在学校送显得太明显",
+          "source_ids": [
+            "seg_010",
+            "seg_011"
+          ],
+          "source_exists": true,
+          "char_overlap": 0.842,
+          "supported": true
+        },
+        {
+          "section": "decisions",
+          "text": "一、二年级可以由家长送卡片类礼物，但不能直接说不送",
+          "source_ids": [
+            "seg_021",
+            "seg_022",
+            "seg_024"
+          ],
+          "source_exists": true,
+          "char_overlap": 0.571,
+          "supported": false
+        },
+        {
+          "section": "action_items",
+          "text": "让家长购买较精美的画并装裱",
+          "source_ids": [
+            "seg_001"
+          ],
+          "source_exists": true,
+          "char_overlap": 0.692,
+          "supported": true
+        },
+        {
+          "section": "action_items",
+          "text": "一、二年级由家长送卡片类礼物",
+          "source_ids": [
+            "seg_021",
+            "seg_022"
+          ],
+          "source_exists": true,
+          "char_overlap": 0.615,
+          "supported": true
+        },
+        {
+          "section": "open_questions",
+          "text": "低年级（一、二年级）是否没必要送礼，还是由家长送卡片即可",
+          "source_ids": [
+            "seg_015",
+            "seg_016",
+            "seg_021",
+            "seg_024"
+          ],
+          "source_exists": true,
+          "char_overlap": 0.45,
+          "supported": false
+        },
+        {
+          "section": "open_questions",
+          "text": "小型按摩器等礼物是否统一由家长送，避免孩子在学校送太明显",
+          "source_ids": [
+            "seg_007",
+            "seg_010",
+            "seg_011"
+          ],
+          "source_exists": true,
+          "char_overlap": 0.654,
+          "supported": true
+        }
+      ],
+      "coverage": [
+        {
+          "id": "k1",
+          "type": "decision",
+          "point": "让孩子做手工或画画，家长买精美画框裱起来",
+          "matched": "礼物可由家长来送，避免孩子在学校送显得太明显",
+          "score": 0.1,
+          "covered": false
+        },
+        {
+          "id": "k2",
+          "type": "decision",
+          "point": "备选礼物：保温杯、提神补脑的零食（如三只松鼠）",
+          "matched": "礼物可由家长来送，避免孩子在学校送显得太明显",
+          "score": 0.1,
+          "covered": false
+        },
+        {
+          "id": "k3",
+          "type": "decision",
+          "point": "备选礼物：小型按摩器，一两百块钱",
+          "matched": "礼物可由家长来送，避免孩子在学校送显得太明显",
+          "score": 0.114,
+          "covered": false
+        },
+        {
+          "id": "k4",
+          "type": "decision",
+          "point": "礼物由家长送，避免孩子拿到学校太明显",
+          "matched": "礼物可由家长来送，避免孩子在学校送显得太明显",
+          "score": 1.0,
+          "covered": true
+        },
+        {
+          "id": "k5",
+          "type": "open",
+          "point": "按孩子年龄区分：一二年级以贺卡为主，四五年级可送",
+          "matched": "低年级（一、二年级）是否没必要送礼，还是由家长送卡片即可",
+          "score": 0.333,
+          "covered": false
+        }
+      ],
+      "actions": []
+    },
+    "label": "B-meeting_02"
+  },
+  {
+    "audio_id": "meeting_03",
+    "minutes_file": "outputs\\meeting_03\\minutes_general.json",
+    "generator": {
+      "mode": "api",
+      "model": "deepseek-flash",
+      "prompt_version": "minutes-v1",
+      "temperature": 0,
+      "created_at": "2026-12-09T16:01:18",
+      "endpoint": "https://api.deepseek.com",
+      "prompt_mode": "general"
+    },
+    "counts": {
+      "decisions": 1,
+      "action_items": 4,
+      "open_questions": 6
+    },
+    "locatable": {
+      "ok": 0,
+      "total": 11
+    },
+    "fact_support": {
+      "rate": 0.0,
+      "ok": 0,
+      "total": 11
+    },
+    "coverage": {
+      "rate": 0.6667,
+      "ok": 6,
+      "total": 9
+    },
+    "action_fields": {
+      "task": 0.75,
+      "owner": 0.75,
+      "due": 0.75,
+      "all": 0.75,
+      "count": 4
+    },
+    "details": {
+      "support": [
+        {
+          "section": "decisions",
+          "text": "所有相关事项要一步一步一起推行。",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        },
+        {
+          "section": "action_items",
+          "text": "先确定几个人（最后再商量确定）",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        },
+        {
+          "section": "action_items",
+          "text": "查看相关方时间并了解党庆安排",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        },
+        {
+          "section": "action_items",
+          "text": "梳理传批/直播的亮点、促销力度和赠品",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        },
+        {
+          "section": "action_items",
+          "text": "加快去跟人谈芒果产品在直播店上线",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        },
+        {
+          "section": "open_questions",
+          "text": "先做商场还是先做直播？",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        },
+        {
+          "section": "open_questions",
+          "text": "线上和线下是否同时开始，是否会乱、如何安排？",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        },
+        {
+          "section": "open_questions",
+          "text": "直播当天是否必须做到最低价，如何避免影响其他平台？",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        },
+        {
+          "section": "open_questions",
+          "text": "哪些产品/颜色只在直播或线上供应、不在线下供应？",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        },
+        {
+          "section": "open_questions",
+          "text": "直播是否需要特别多亮点，还是直接讲赠品和价格？",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        },
+        {
+          "section": "open_questions",
+          "text": "各平台促销力度如何比较和确定？",
+          "source_ids": [],
+          "source_exists": true,
+          "char_overlap": 0.0,
+          "supported": false
+        }
+      ],
+      "coverage": [
+        {
+          "id": "k1",
+          "type": "decision",
+          "point": "下周二之前把方案定下来",
+          "matched": "",
+          "score": 0.0,
+          "covered": false
+        },
+        {
+          "id": "k2",
+          "type": "decision",
+          "point": "直播当天必须是最低价格且赠品最多",
+          "matched": "",
+          "score": 0.0,
+          "covered": false
+        },
+        {
+          "id": "k3",
+          "type": "decision",
+          "point": "先确定几个大V人选，最后再商量定",
+          "matched": "",
+          "score": 0.0,
+          "covered": false
+        },
+        {
+          "id": "k4",
+          "type": "action",
+          "point": "提前把产品弄过来",
+          "matched": "加快去跟人谈芒果产品在直播店上线",
+          "score": 0.5,
+          "covered": true
+        },
+        {
+          "id": "k5",
+          "type": "action",
+          "point": "加快速度去跟平台谈直播上线",
+          "matched": "加快去跟人谈芒果产品在直播店上线",
+          "score": 1.0,
+          "covered": true
+        },
+        {
+          "id": "k6",
+          "type": "open",
+          "point": "先做商场、电商还是直播",
+          "matched": "先做商场还是先做直播？",
+          "score": 0.8,
+          "covered": true
+        },
+        {
+          "id": "k7",
+          "type": "open",
+          "point": "线上线下是否同时开始、会不会乱",
+          "matched": "线上和线下是否同时开始，是否会乱、如何安排？",
+          "score": 1.0,
+          "covered": true
+        },
+        {
+          "id": "k8",
+          "type": "open",
+          "point": "各平台促销力度怎么分配",
+          "matched": "各平台促销力度如何比较和确定？",
+          "score": 1.0,
+          "covered": true
+        },
+        {
+          "id": "k9",
+          "type": "open",
+          "point": "直播专供（某些颜色或配置只在线上卖）怎么定",
+          "matched": "哪些产品/颜色只在直播或线上供应、不在线下供应？",
+          "score": 0.5,
+          "covered": true
+        }
+      ],
+      "actions": [
+        {
+          "reference_task": "下周二之前把方案定下来",
+          "predicted_task": "先确定几个人（最后再商量确定）",
+          "task_ok": false,
+          "reference_owner": "待确认",
+          "predicted_owner": "待确认",
+          "owner_ok": false,
+          "reference_due": "下周二",
+          "predicted_due": "待确认",
+          "due_ok": false
+        },
+        {
+          "reference_task": "提前把产品弄过来",
+          "predicted_task": "加快去跟人谈芒果产品在直播店上线",
+          "task_ok": true,
+          "reference_owner": "待确认",
+          "predicted_owner": "待确认",
+          "owner_ok": true,
+          "reference_due": "待确认",
+          "predicted_due": "待确认",
+          "due_ok": true
+        },
+        {
+          "reference_task": "加快跟平台谈直播上线",
+          "predicted_task": "加快去跟人谈芒果产品在直播店上线",
+          "task_ok": true,
+          "reference_owner": "待确认",
+          "predicted_owner": "待确认",
+          "owner_ok": true,
+          "reference_due": "待确认",
+          "predicted_due": "待确认",
+          "due_ok": true
+        },
+        {
+          "reference_task": "先确定几个大V人选",
+          "predicted_task": "先确定几个人（最后再商量确定）",
+          "task_ok": true,
+          "reference_owner": "待确认",
+          "predicted_owner": "待确认",
+          "owner_ok": true,
+          "reference_due": "待确认",
+          "predicted_due": "待确认",
+          "due_ok": true
+        }
+      ]
+    },
+    "label": "A-meeting_03"
+  },
+  {
+    "audio_id": "meeting_03",
+    "minutes_file": "outputs\\meeting_03\\minutes_sourced.json",
+    "generator": {
+      "mode": "api",
+      "model": "deepseek-flash",
+      "prompt_version": "minutes-v1",
+      "temperature": 0,
+      "created_at": "2026-12-09T16:01:33",
+      "endpoint": "https://api.deepseek.com",
+      "prompt_mode": "sourced"
+    },
+    "counts": {
+      "decisions": 3,
+      "action_items": 2,
+      "open_questions": 4
+    },
+    "locatable": {
+      "ok": 9,
+      "total": 9
+    },
+    "fact_support": {
+      "rate": 0.7778,
+      "ok": 7,
+      "total": 9
+    },
+    "coverage": {
+      "rate": 0.5556,
+      "ok": 5,
+      "total": 9
+    },
+    "action_fields": {
+      "task": 0.5,
+      "owner": 0.5,
+      "due": 0.5,
+      "all": 0.5,
+      "count": 4
+    },
+    "details": {
+      "support": [
+        {
+          "section": "decisions",
+          "text": "通过走游戏的方式推产品。",
+          "source_ids": [
+            "seg_022",
+            "seg_023",
+            "seg_024"
+          ],
+          "source_exists": true,
+          "char_overlap": 0.364,
+          "supported": false
+        },
+        {
+          "section": "decisions",
+          "text": "直播当天放在直播的产品须为最低价格，并可在直播时直接设置折扣。",
+          "source_ids": [
+            "seg_081",
+            "seg_082",
+            "seg_097",
+            "seg_098"
+          ],
+          "source_exists": true,
+          "char_overlap": 0.739,
+          "supported": true
+        },
+        {
+          "section": "decisions",
+          "text": "可只拿出某些颜色在直播上直接销售。",
+          "source_ids": [
+            "seg_093",
+            "seg_094",
+            "seg_095",
+            "seg_096"
+          ],
+          "source_exists": true,
+          "char_overlap": 1.0,
+          "supported": true
+        },
+        {
+          "section": "action_items",
+          "text": "加快速度去跟人谈芒果产品在直播店上线。",
+          "source_ids": [
+            "seg_030",
+            "seg_031",
+            "seg_032",
+            "seg_033",
+            "seg_034"
+          ],
+          "source_exists": true,
+          "char_overlap": 1.0,
+          "supported": true
+        },
+        {
+          "section": "action_items",
+          "text": "走一次游戏，把相关产品推出来。",
+          "source_ids": [
+            "seg_022",
+            "seg_023",
+            "seg_024"
+          ],
+          "source_exists": true,
+          "char_overlap": 0.692,
+          "supported": true
+        },
+        {
+          "section": "open_questions",
+          "text": "先确定几个人选（原文“人权”），最后再商量确定。",
+          "source_ids": [
+            "seg_001",
+            "seg_002",
+            "seg_003"
+          ],
+          "source_exists": true,
+          "char_overlap": 0.8,
+          "supported": true
+        },
+        {
+          "section": "open_questions",
+          "text": "先做商场、先做线上，还是先做直播？",
+          "source_ids": [
+            "seg_048",
+            "seg_049",
+            "seg_050",
+            "seg_051"
+          ],
+          "source_exists": true,
+          "char_overlap": 0.9,
+          "supported": true
+        },
+        {
+          "section": "open_questions",
+          "text": "线上和直播同时开始是否会乱？",
+          "source_ids": [
+            "seg_052",
+            "seg_053",
+            "seg_054",
+            "seg_055",
+            "seg_056",
+            "seg_057"
+          ],
+          "source_exists": true,
+          "char_overlap": 0.538,
+          "supported": false
+        },
+        {
+          "section": "open_questions",
+          "text": "直播最低价是否会影响当天其他平台？",
+          "source_ids": [
+            "seg_080",
+            "seg_081",
+            "seg_082",
+            "seg_083",
+            "seg_084",
+            "seg_085",
+            "seg_086",
+            "seg_087",
+            "seg_088",
+            "seg_089",
+            "seg_090",
+            "seg_091"
+          ],
+          "source_exists": true,
+          "char_overlap": 0.938,
+          "supported": true
+        }
+      ],
+      "coverage": [
+        {
+          "id": "k1",
+          "type": "decision",
+          "point": "下周二之前把方案定下来",
+          "matched": "通过走游戏的方式推产品。",
+          "score": 0.091,
+          "covered": false
+        },
+        {
+          "id": "k2",
+          "type": "decision",
+          "point": "直播当天必须是最低价格且赠品最多",
+          "matched": "直播当天放在直播的产品须为最低价格，并可在直播时直接设置折扣。",
+          "score": 0.667,
+          "covered": true
+        },
+        {
+          "id": "k3",
+          "type": "decision",
+          "point": "先确定几个大V人选，最后再商量定",
+          "matched": "直播当天放在直播的产品须为最低价格，并可在直播时直接设置折扣。",
+          "score": 0.045,
+          "covered": false
+        },
+        {
+          "id": "k4",
+          "type": "action",
+          "point": "提前把产品弄过来",
+          "matched": "加快速度去跟人谈芒果产品在直播店上线。",
+          "score": 0.5,
+          "covered": true
+        },
+        {
+          "id": "k5",
+          "type": "action",
+          "point": "加快速度去跟平台谈直播上线",
+          "matched": "加快速度去跟人谈芒果产品在直播店上线。",
+          "score": 1.0,
+          "covered": true
+        },
+        {
+          "id": "k6",
+          "type": "open",
+          "point": "先做商场、电商还是直播",
+          "matched": "先做商场、先做线上，还是先做直播？",
+          "score": 0.75,
+          "covered": true
+        },
+        {
+          "id": "k7",
+          "type": "open",
+          "point": "线上线下是否同时开始、会不会乱",
+          "matched": "线上和直播同时开始是否会乱？",
+          "score": 0.75,
+          "covered": true
+        },
+        {
+          "id": "k8",
+          "type": "open",
+          "point": "各平台促销力度怎么分配",
+          "matched": "直播最低价是否会影响当天其他平台？",
+          "score": 0.333,
+          "covered": false
+        },
+        {
+          "id": "k9",
+          "type": "open",
+          "point": "直播专供（某些颜色或配置只在线上卖）怎么定",
+          "matched": "先做商场、先做线上，还是先做直播？",
+          "score": 0.25,
+          "covered": false
+        }
+      ],
+      "actions": [
+        {
+          "reference_task": "下周二之前把方案定下来",
+          "predicted_task": "走一次游戏，把相关产品推出来。",
+          "task_ok": false,
+          "reference_owner": "待确认",
+          "predicted_owner": "待确认",
+          "owner_ok": false,
+          "reference_due": "下周二",
+          "predicted_due": "待确认",
+          "due_ok": false
+        },
+        {
+          "reference_task": "提前把产品弄过来",
+          "predicted_task": "加快速度去跟人谈芒果产品在直播店上线。",
+          "task_ok": true,
+          "reference_owner": "待确认",
+          "predicted_owner": "待确认",
+          "owner_ok": true,
+          "reference_due": "待确认",
+          "predicted_due": "待确认",
+          "due_ok": true
+        },
+        {
+          "reference_task": "加快跟平台谈直播上线",
+          "predicted_task": "加快速度去跟人谈芒果产品在直播店上线。",
+          "task_ok": true,
+          "reference_owner": "待确认",
+          "predicted_owner": "待确认",
+          "owner_ok": true,
+          "reference_due": "待确认",
+          "predicted_due": "待确认",
+          "due_ok": true
+        },
+        {
+          "reference_task": "先确定几个大V人选",
+          "predicted_task": "加快速度去跟人谈芒果产品在直播店上线。",
+          "task_ok": false,
+          "reference_owner": "待确认",
+          "predicted_owner": "待确认",
+          "owner_ok": false,
+          "reference_due": "待确认",
+          "predicted_due": "待确认",
+          "due_ok": false
+        }
+      ]
+    },
+    "label": "B-meeting_03"
+  }
+]

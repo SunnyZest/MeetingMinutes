@@ -1,0 +1,46 @@
+{
+  "schema_version": "1.0",
+  "audio_id": "meeting_01",
+  "generator": {
+    "mode": "api",
+    "model": "deepseek-flash",
+    "prompt_version": "minutes-v1",
+    "temperature": 0,
+    "created_at": "2026-12-09T16:00:50",
+    "endpoint": "https://api.deepseek.com",
+    "prompt_mode": "sourced"
+  },
+  "decisions": [
+    {
+      "text": "目标人群范围应适当扩大，不局限于老年人或年轻人，以覆盖更广的人群",
+      "source_ids": [
+        "seg_007",
+        "seg_012",
+        "seg_013",
+        "seg_015"
+      ]
+    }
+  ],
+  "action_items": [],
+  "open_questions": [
+    {
+      "text": "产品目标人群/客户群的具体界定仍需明确：是采用更宽泛的人群覆盖，还是需要更有针对性",
+      "source_ids": [
+        "seg_003",
+        "seg_004",
+        "seg_016",
+        "seg_018"
+      ]
+    }
+  ],
+  "validation": {
+    "ok": true,
+    "issues": [],
+    "rejected": [],
+    "counts": {
+      "decisions": 1,
+      "action_items": 0,
+      "open_questions": 1
+    }
+  }
+}

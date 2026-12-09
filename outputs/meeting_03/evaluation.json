@@ -1,0 +1,64 @@
+{
+  "audio_id": "meeting_03",
+  "files": {
+    "transcript": "D:\\ayuyin\\MeetingMinutes\\outputs\\meeting_03\\transcript_with_speaker.json",
+    "reference": "data\\ref\\meeting_03.json",
+    "turns": "D:\\ayuyin\\MeetingMinutes\\outputs\\meeting_03\\diarization.json"
+  },
+  "normalization": "NFKC + 小写 + 去标点与空白",
+  "asr": {
+    "cer": 0.5802,
+    "substitutions": 164,
+    "deletions": 534,
+    "insertions": 7,
+    "reference_chars": 1215,
+    "hypothesis_chars": 688,
+    "rtf": 0.1101
+  },
+  "speaker": {
+    "available": true,
+    "reference_speakers": 4,
+    "hypothesis_speakers": 3,
+    "mapping": {
+      "SPK8013": "SPEAKER_00",
+      "SPK8014": "SPEAKER_02",
+      "SPK8015": "SPEAKER_01"
+    },
+    "reference_turns": 75,
+    "correct_turns": 27,
+    "unassigned_turns": 0,
+    "accuracy": 0.36,
+    "duration_weighted_accuracy": 0.4178,
+    "der": 0.5489,
+    "miss_s": 99.07,
+    "false_alarm_s": 1.02,
+    "confusion_s": 31.373,
+    "scored_speech_s": 239.5,
+    "confusion_seconds": {
+      "SPK8014": {
+        "SPEAKER_00": 30.44,
+        "<未归属>": 8.67,
+        "SPEAKER_02": 41.95,
+        "SPEAKER_01": 0.48
+      },
+      "SPK8013": {
+        "SPEAKER_00": 48.39,
+        "SPEAKER_01": 4.41,
+        "SPEAKER_02": 4.59,
+        "<未归属>": 4.45
+      },
+      "SPK8015": {
+        "SPEAKER_00": 29.34,
+        "SPEAKER_01": 18.72,
+        "SPEAKER_02": 9.45,
+        "<未归属>": 10.16
+      },
+      "SPK8016": {
+        "SPEAKER_00": 27.63,
+        "SPEAKER_02": 0.54,
+        "<未归属>": 0.22,
+        "SPEAKER_01": 0.06
+      }
+    }
+  }
+}

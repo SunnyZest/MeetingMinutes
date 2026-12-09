@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.0",
+  "audio_id": "meeting_01",
+  "generator": {
+    "mode": "llm",
+    "model": "qwen2.5:7b",
+    "prompt_version": "minutes-v1",
+    "temperature": 0,
+    "created_at": "2026-12-04T20:45:22"
+  },
+  "decisions": [],
+  "action_items": [],
+  "open_questions": [
+    {
+      "text": "目标人群是否需要有针对性？",
+      "source_ids": [
+        "seg_016",
+        "seg_017"
+      ]
+    }
+  ],
+  "validation": {
+    "ok": true,
+    "issues": [],
+    "rejected": [],
+    "counts": {
+      "decisions": 0,
+      "action_items": 0,
+      "open_questions": 1
+    }
+  }
+}

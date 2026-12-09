@@ -61,8 +61,40 @@ data/samples/
 *.ogg
 *.webm
 
-# 运行产物
-outputs/
+# 运行产物：默认全忽略，只放行课程要求的结果证据链
+outputs/*
+!outputs/experiment_report.md
+!outputs/summary.csv
+!outputs/minutes_eval.md
+!outputs/minutes_eval.json
+!outputs/minutes_review.csv
+!outputs/eval_clips.json
+!outputs/eval_medium.json
+!outputs/eval_sensevoice.json
+
+# 报告用图（放行目录后再限定文件类型）
+!outputs/figures/
+outputs/figures/*
+!outputs/figures/*.png
+
+# 每场会议：放行目录后只保留评价与纪要，转录原文和中间结果仍忽略
+!outputs/meeting_01/
+outputs/meeting_01/*
+!outputs/meeting_01/evaluation*.json
+!outputs/meeting_01/hotword_report.json
+!outputs/meeting_01/minutes*.json
+
+!outputs/meeting_02/
+outputs/meeting_02/*
+!outputs/meeting_02/evaluation*.json
+!outputs/meeting_02/hotword_report.json
+!outputs/meeting_02/minutes*.json
+
+!outputs/meeting_03/
+outputs/meeting_03/*
+!outputs/meeting_03/evaluation*.json
+!outputs/meeting_03/minutes*.json
+
 *.log
 
 # 本地配置与密钥

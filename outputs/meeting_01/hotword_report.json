@@ -1,0 +1,425 @@
+{
+  "reference": "data\\ref\\meeting_01.json",
+  "files": {
+    "a": "D:\\ayuyin\\MeetingMinutes\\outputs\\meeting_01\\transcript.json",
+    "b": "D:\\ayuyin\\MeetingMinutes\\outputs\\meeting_01\\transcript_hotword.json"
+  },
+  "terms": [
+    "研讨会",
+    "目标人群",
+    "客户群",
+    "外观设计",
+    "老年人",
+    "年轻人"
+  ],
+  "near_terms": [
+    "人群",
+    "设计外观",
+    "设定",
+    "年龄段"
+  ],
+  "confusions": {
+    "研讨会": [
+      "研讨"
+    ],
+    "目标人群": [
+      "目标人裙"
+    ],
+    "客户群": [
+      "客户裙"
+    ],
+    "外观设计": [
+      "外观社计"
+    ],
+    "老年人": [
+      "老年认"
+    ],
+    "年轻人": [
+      "年轻认"
+    ]
+  },
+  "a": {
+    "overall": {
+      "substitutions": 16,
+      "deletions": 72,
+      "insertions": 1,
+      "errors": 89,
+      "reference_chars": 302,
+      "cer": 0.2947
+    },
+    "classes": {
+      "target": {
+        "segments": 3,
+        "errors": 31,
+        "reference_chars": 172,
+        "cer": 0.1802
+      },
+      "near": {
+        "segments": 2,
+        "errors": 36,
+        "reference_chars": 89,
+        "cer": 0.4045
+      },
+      "normal": {
+        "segments": 6,
+        "errors": 28,
+        "reference_chars": 41,
+        "cer": 0.6829
+      }
+    },
+    "term_hits": {
+      "研讨会": {
+        "reference": 1,
+        "hypothesis": 1
+      },
+      "目标人群": {
+        "reference": 1,
+        "hypothesis": 1
+      },
+      "客户群": {
+        "reference": 1,
+        "hypothesis": 1
+      },
+      "外观设计": {
+        "reference": 1,
+        "hypothesis": 1
+      },
+      "老年人": {
+        "reference": 1,
+        "hypothesis": 1
+      },
+      "年轻人": {
+        "reference": 1,
+        "hypothesis": 1
+      }
+    },
+    "wrong_forms": {
+      "研讨会": {
+        "研讨": 1
+      },
+      "目标人群": {
+        "目标人裙": 0
+      },
+      "客户群": {
+        "客户裙": 0
+      },
+      "外观设计": {
+        "外观社计": 0
+      },
+      "老年人": {
+        "老年认": 0
+      },
+      "年轻人": {
+        "年轻认": 0
+      }
+    },
+    "false_hits": {
+      "total": 0,
+      "by_term": {
+        "研讨会": 0,
+        "目标人群": 0,
+        "客户群": 0,
+        "外观设计": 0,
+        "老年人": 0,
+        "年轻人": 0
+      }
+    },
+    "segments": {
+      "target": [
+        {
+          "start": 6.9,
+          "end": 18.29,
+          "reference": "好嗯咱们今天针对咱们公司新出产的新出的一款这个手机啊产品啊进行一下这个研讨会首先咱们确认一下咱们这个产品的目标这个人群客户群这一块儿",
+          "hypothesis": "今天真是能公司新出的一款手机产品今天一下这个研讨会首先咱们确认一下咱们这个产品的目标这个人群客户群的一块",
+          "errors": 20,
+          "reference_chars": 66
+        },
+        {
+          "start": 24.96,
+          "end": 35.74,
+          "reference": "我觉得咱们这个这个目标人群可以不不用定的那么确定然后基本上就是嗯让他什么什么类的人群然后都可以这样呢咱们的面儿比较广",
+          "hypothesis": "我觉得咱们这个目标人群可以不用定的那么确定然后基本上就是让它什么也什么类的人群然后都可以这样的咱们的面子比较广",
+          "errors": 8,
+          "reference_chars": 58
+        },
+        {
+          "start": 36.35,
+          "end": 45.1,
+          "reference": "嗯因为咱们这个手机现在基本上外观设计得比较时尚所以我觉得其实嗯不用界定于这个老年人或者年轻人之间",
+          "hypothesis": "因为咱们这个手机现在基本上外观设计的比较时尚所以我觉得其实不用界定于这个老年人或者年轻人之间",
+          "errors": 3,
+          "reference_chars": 48
+        }
+      ],
+      "near": [
+        {
+          "start": 46.28,
+          "end": 50.7,
+          "reference": "嗯对这样我觉得范围更广一些就是什么样的人群都可以选择嘛",
+          "hypothesis": "这样我觉得范围更广一些就什么样的人群都可以选择吗",
+          "errors": 4,
+          "reference_chars": 27
+        },
+        {
+          "start": 52.23,
+          "end": 60.0,
+          "reference": "啊我觉得是有要要有针对性的啊我觉得咱们的设计外观还是很时尚还是需要去呃设定一下呃比较适合的年龄段儿啊比方说因为它是有彩色的呀",
+          "hypothesis": "我觉得是要有针对性的我觉得咱们的设计外观还是很时尚还是需要去",
+          "errors": 32,
+          "reference_chars": 62
+        }
+      ],
+      "normal": [
+        {
+          "start": 18.73,
+          "end": 22.43,
+          "reference": "嗯首先谈一下大家伙的一个看法啊嗯那",
+          "hypothesis": "首先谈大家伙的一个看法你再谈一下",
+          "errors": 8,
+          "reference_chars": 17
+        },
+        {
+          "start": 23.65,
+          "end": 24.43,
+          "reference": "你给阐一下吧",
+          "hypothesis": "",
+          "errors": 6,
+          "reference_chars": 6
+        },
+        {
+          "start": 23.7,
+          "end": 24.04,
+          "reference": "啊",
+          "hypothesis": "",
+          "errors": 1,
+          "reference_chars": 1
+        },
+        {
+          "start": 45.22,
+          "end": 47.18,
+          "reference": "这个跨度大一点是吧嗯",
+          "hypothesis": "就夸多大一点对",
+          "errors": 7,
+          "reference_chars": 10
+        },
+        {
+          "start": 51.47,
+          "end": 52.91,
+          "reference": "好然后你觉得",
+          "hypothesis": "好",
+          "errors": 5,
+          "reference_chars": 6
+        },
+        {
+          "start": 58.3,
+          "end": 58.58,
+          "reference": "嗯",
+          "hypothesis": "",
+          "errors": 1,
+          "reference_chars": 1
+        }
+      ]
+    }
+  },
+  "b": {
+    "overall": {
+      "substitutions": 13,
+      "deletions": 82,
+      "insertions": 2,
+      "errors": 97,
+      "reference_chars": 302,
+      "cer": 0.3212
+    },
+    "classes": {
+      "target": {
+        "segments": 3,
+        "errors": 37,
+        "reference_chars": 172,
+        "cer": 0.2151
+      },
+      "near": {
+        "segments": 2,
+        "errors": 37,
+        "reference_chars": 89,
+        "cer": 0.4157
+      },
+      "normal": {
+        "segments": 6,
+        "errors": 27,
+        "reference_chars": 41,
+        "cer": 0.6585
+      }
+    },
+    "term_hits": {
+      "研讨会": {
+        "reference": 1,
+        "hypothesis": 1
+      },
+      "目标人群": {
+        "reference": 1,
+        "hypothesis": 2
+      },
+      "客户群": {
+        "reference": 1,
+        "hypothesis": 1
+      },
+      "外观设计": {
+        "reference": 1,
+        "hypothesis": 1
+      },
+      "老年人": {
+        "reference": 1,
+        "hypothesis": 1
+      },
+      "年轻人": {
+        "reference": 1,
+        "hypothesis": 1
+      }
+    },
+    "wrong_forms": {
+      "研讨会": {
+        "研讨": 1
+      },
+      "目标人群": {
+        "目标人裙": 0
+      },
+      "客户群": {
+        "客户裙": 0
+      },
+      "外观设计": {
+        "外观社计": 0
+      },
+      "老年人": {
+        "老年认": 0
+      },
+      "年轻人": {
+        "年轻认": 0
+      }
+    },
+    "false_hits": {
+      "total": 0,
+      "by_term": {
+        "研讨会": 0,
+        "目标人群": 0,
+        "客户群": 0,
+        "外观设计": 0,
+        "老年人": 0,
+        "年轻人": 0
+      }
+    },
+    "segments": {
+      "target": [
+        {
+          "start": 6.9,
+          "end": 18.29,
+          "reference": "好嗯咱们今天针对咱们公司新出产的新出的一款这个手机啊产品啊进行一下这个研讨会首先咱们确认一下咱们这个产品的目标这个人群客户群这一块儿",
+          "hypothesis": "今天公司新出了一款手机产品进行一个研讨会首先咱们确认一下产品的目标人群客户群的一块",
+          "errors": 27,
+          "reference_chars": 66
+        },
+        {
+          "start": 24.96,
+          "end": 35.74,
+          "reference": "我觉得咱们这个这个目标人群可以不不用定的那么确定然后基本上就是嗯让他什么什么类的人群然后都可以这样呢咱们的面儿比较广",
+          "hypothesis": "我觉得咱们这个目标人群可以不用定的那么确定然后基本上就是让它什么也什么类的人群然后都可以这样的咱们的面儿比较广",
+          "errors": 7,
+          "reference_chars": 58
+        },
+        {
+          "start": 36.35,
+          "end": 45.1,
+          "reference": "嗯因为咱们这个手机现在基本上外观设计得比较时尚所以我觉得其实嗯不用界定于这个老年人或者年轻人之间",
+          "hypothesis": "因为咱们这个手机现在基本上外观设计的比较时尚所以我觉得其实不用界定于这个老年人或者年轻人之间",
+          "errors": 3,
+          "reference_chars": 48
+        }
+      ],
+      "near": [
+        {
+          "start": 46.28,
+          "end": 50.7,
+          "reference": "嗯对这样我觉得范围更广一些就是什么样的人群都可以选择嘛",
+          "hypothesis": "对这样我觉得范围更果然一些就什么样的人群都可以选择吗",
+          "errors": 5,
+          "reference_chars": 27
+        },
+        {
+          "start": 52.23,
+          "end": 60.0,
+          "reference": "啊我觉得是有要要有针对性的啊我觉得咱们的设计外观还是很时尚还是需要去呃设定一下呃比较适合的年龄段儿啊比方说因为它是有彩色的呀",
+          "hypothesis": "我觉得是要有针对性的我觉得咱们的设计外观还是很时尚还是需要去",
+          "errors": 32,
+          "reference_chars": 62
+        }
+      ],
+      "normal": [
+        {
+          "start": 18.73,
+          "end": 22.43,
+          "reference": "嗯首先谈一下大家伙的一个看法啊嗯那",
+          "hypothesis": "首先谈大家伙来一个看你再谈一下",
+          "errors": 9,
+          "reference_chars": 17
+        },
+        {
+          "start": 23.65,
+          "end": 24.43,
+          "reference": "你给阐一下吧",
+          "hypothesis": "",
+          "errors": 6,
+          "reference_chars": 6
+        },
+        {
+          "start": 23.7,
+          "end": 24.04,
+          "reference": "啊",
+          "hypothesis": "",
+          "errors": 1,
+          "reference_chars": 1
+        },
+        {
+          "start": 45.22,
+          "end": 47.18,
+          "reference": "这个跨度大一点是吧嗯",
+          "hypothesis": "就夸多大一点是吧",
+          "errors": 5,
+          "reference_chars": 10
+        },
+        {
+          "start": 51.47,
+          "end": 52.91,
+          "reference": "好然后你觉得",
+          "hypothesis": "好",
+          "errors": 5,
+          "reference_chars": 6
+        },
+        {
+          "start": 58.3,
+          "end": 58.58,
+          "reference": "嗯",
+          "hypothesis": "",
+          "errors": 1,
+          "reference_chars": 1
+        }
+      ]
+    }
+  },
+  "comparison": {
+    "target_cer": {
+      "a": 0.1802,
+      "b": 0.2151
+    },
+    "near_cer": {
+      "a": 0.4045,
+      "b": 0.4157
+    },
+    "normal_cer": {
+      "a": 0.6829,
+      "b": 0.6585
+    },
+    "false_hits": {
+      "a": 0,
+      "b": 0
+    }
+  }
+}

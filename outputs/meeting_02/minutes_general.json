@@ -1,0 +1,57 @@
+{
+  "schema_version": "1.0",
+  "audio_id": "meeting_02",
+  "generator": {
+    "mode": "api",
+    "model": "deepseek-flash",
+    "prompt_version": "minutes-v1",
+    "temperature": 0,
+    "created_at": "2026-12-09T16:01:01",
+    "endpoint": "https://api.deepseek.com",
+    "prompt_mode": "general"
+  },
+  "decisions": [
+    {
+      "text": "礼物由家长来送，避免孩子直接送到学校太明显"
+    },
+    {
+      "text": "年龄太小的孩子（如一二年级）没必要送礼，可由家长送卡片"
+    },
+    {
+      "text": "小型按摩类等礼物不一定特别大，价格在一两百块钱左右可作为考虑方向"
+    }
+  ],
+  "action_items": [
+    {
+      "task": "让家长买一幅比较精美的画并装裱起来",
+      "owner": "家长",
+      "due": "待确认"
+    },
+    {
+      "task": "一二年级由家长送卡片",
+      "owner": "家长",
+      "due": "待确认"
+    }
+  ],
+  "open_questions": [
+    {
+      "text": "具体选择哪种礼物（画、零食、小型按摩器等）尚未确定"
+    },
+    {
+      "text": "五年级等较大孩子是否送礼、如何送尚未明确"
+    },
+    {
+      "text": "低年级不送礼、由家长送卡片的安排是否统一执行尚未明确"
+    }
+  ],
+  "validation": {
+    "ok": true,
+    "issues": [],
+    "rejected": [],
+    "counts": {
+      "decisions": 3,
+      "action_items": 2,
+      "open_questions": 3
+    }
+  }
+}

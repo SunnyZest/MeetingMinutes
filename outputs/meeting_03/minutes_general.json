@@ -1,0 +1,70 @@
+{
+  "schema_version": "1.0",
+  "audio_id": "meeting_03",
+  "generator": {
+    "mode": "api",
+    "model": "deepseek-flash",
+    "prompt_version": "minutes-v1",
+    "temperature": 0,
+    "created_at": "2026-12-09T16:01:18",
+    "endpoint": "https://api.deepseek.com",
+    "prompt_mode": "general"
+  },
+  "decisions": [
+    {
+      "text": "所有相关事项要一步一步一起推行。"
+    }
+  ],
+  "action_items": [
+    {
+      "task": "先确定几个人（最后再商量确定）",
+      "owner": "待确认",
+      "due": "待确认"
+    },
+    {
+      "task": "查看相关方时间并了解党庆安排",
+      "owner": "SPEAKER_00",
+      "due": "待确认"
+    },
+    {
+      "task": "梳理传批/直播的亮点、促销力度和赠品",
+      "owner": "待确认",
+      "due": "待确认"
+    },
+    {
+      "task": "加快去跟人谈芒果产品在直播店上线",
+      "owner": "待确认",
+      "due": "待确认"
+    }
+  ],
+  "open_questions": [
+    {
+      "text": "先做商场还是先做直播？"
+    },
+    {
+      "text": "线上和线下是否同时开始，是否会乱、如何安排？"
+    },
+    {
+      "text": "直播当天是否必须做到最低价，如何避免影响其他平台？"
+    },
+    {
+      "text": "哪些产品/颜色只在直播或线上供应、不在线下供应？"
+    },
+    {
+      "text": "直播是否需要特别多亮点，还是直接讲赠品和价格？"
+    },
+    {
+      "text": "各平台促销力度如何比较和确定？"
+    }
+  ],
+  "validation": {
+    "ok": true,
+    "issues": [],
+    "rejected": [],
+    "counts": {
+      "decisions": 1,
+      "action_items": 4,
+      "open_questions": 6
+    }
+  }
+}

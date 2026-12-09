@@ -1,0 +1,78 @@
+{
+  "schema_version": "1.0",
+  "audio_id": "meeting_02",
+  "generator": {
+    "mode": "api",
+    "model": "deepseek-flash",
+    "prompt_version": "minutes-v1",
+    "temperature": 0,
+    "created_at": "2026-12-09T16:01:09",
+    "endpoint": "https://api.deepseek.com",
+    "prompt_mode": "sourced"
+  },
+  "decisions": [
+    {
+      "text": "礼物可由家长来送，避免孩子在学校送显得太明显",
+      "source_ids": [
+        "seg_010",
+        "seg_011"
+      ]
+    },
+    {
+      "text": "一、二年级可以由家长送卡片类礼物，但不能直接说不送",
+      "source_ids": [
+        "seg_021",
+        "seg_022",
+        "seg_024"
+      ]
+    }
+  ],
+  "action_items": [
+    {
+      "task": "让家长购买较精美的画并装裱",
+      "owner": "待确认",
+      "due": "待确认",
+      "source_ids": [
+        "seg_001"
+      ]
+    },
+    {
+      "task": "一、二年级由家长送卡片类礼物",
+      "owner": "待确认",
+      "due": "待确认",
+      "source_ids": [
+        "seg_021",
+        "seg_022"
+      ]
+    }
+  ],
+  "open_questions": [
+    {
+      "text": "低年级（一、二年级）是否没必要送礼，还是由家长送卡片即可",
+      "source_ids": [
+        "seg_015",
+        "seg_016",
+        "seg_021",
+        "seg_024"
+      ]
+    },
+    {
+      "text": "小型按摩器等礼物是否统一由家长送，避免孩子在学校送太明显",
+      "source_ids": [
+        "seg_007",
+        "seg_010",
+        "seg_011"
+      ]
+    }
+  ],
+  "validation": {
+    "ok": true,
+    "issues": [],
+    "rejected": [],
+    "counts": {
+      "decisions": 2,
+      "action_items": 2,
+      "open_questions": 2
+    }
+  }
+}

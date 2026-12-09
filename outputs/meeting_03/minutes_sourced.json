@@ -1,0 +1,122 @@
+{
+  "schema_version": "1.0",
+  "audio_id": "meeting_03",
+  "generator": {
+    "mode": "api",
+    "model": "deepseek-flash",
+    "prompt_version": "minutes-v1",
+    "temperature": 0,
+    "created_at": "2026-12-09T16:01:33",
+    "endpoint": "https://api.deepseek.com",
+    "prompt_mode": "sourced"
+  },
+  "decisions": [
+    {
+      "text": "通过走游戏的方式推产品。",
+      "source_ids": [
+        "seg_022",
+        "seg_023",
+        "seg_024"
+      ]
+    },
+    {
+      "text": "直播当天放在直播的产品须为最低价格，并可在直播时直接设置折扣。",
+      "source_ids": [
+        "seg_081",
+        "seg_082",
+        "seg_097",
+        "seg_098"
+      ]
+    },
+    {
+      "text": "可只拿出某些颜色在直播上直接销售。",
+      "source_ids": [
+        "seg_093",
+        "seg_094",
+        "seg_095",
+        "seg_096"
+      ]
+    }
+  ],
+  "action_items": [
+    {
+      "task": "加快速度去跟人谈芒果产品在直播店上线。",
+      "owner": "待确认",
+      "due": "待确认",
+      "source_ids": [
+        "seg_030",
+        "seg_031",
+        "seg_032",
+        "seg_033",
+        "seg_034"
+      ]
+    },
+    {
+      "task": "走一次游戏，把相关产品推出来。",
+      "owner": "待确认",
+      "due": "待确认",
+      "source_ids": [
+        "seg_022",
+        "seg_023",
+        "seg_024"
+      ]
+    }
+  ],
+  "open_questions": [
+    {
+      "text": "先确定几个人选（原文“人权”），最后再商量确定。",
+      "source_ids": [
+        "seg_001",
+        "seg_002",
+        "seg_003"
+      ]
+    },
+    {
+      "text": "先做商场、先做线上，还是先做直播？",
+      "source_ids": [
+        "seg_048",
+        "seg_049",
+        "seg_050",
+        "seg_051"
+      ]
+    },
+    {
+      "text": "线上和直播同时开始是否会乱？",
+      "source_ids": [
+        "seg_052",
+        "seg_053",
+        "seg_054",
+        "seg_055",
+        "seg_056",
+        "seg_057"
+      ]
+    },
+    {
+      "text": "直播最低价是否会影响当天其他平台？",
+      "source_ids": [
+        "seg_080",
+        "seg_081",
+        "seg_082",
+        "seg_083",
+        "seg_084",
+        "seg_085",
+        "seg_086",
+        "seg_087",
+        "seg_088",
+        "seg_089",
+        "seg_090",
+        "seg_091"
+      ]
+    }
+  ],
+  "validation": {
+    "ok": true,
+    "issues": [],
+    "rejected": [],
+    "counts": {
+      "decisions": 3,
+      "action_items": 2,
+      "open_questions": 4
+    }
+  }
+}

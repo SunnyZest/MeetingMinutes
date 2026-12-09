@@ -1,0 +1,110 @@
+[
+  {
+    "audio_id": "meeting_01",
+    "cer": 0.2185,
+    "rtf": 0.0517,
+    "substitutions": 14,
+    "deletions": 49,
+    "insertions": 3,
+    "reference_chars": 302
+  },
+  {
+    "audio_id": "meeting_02",
+    "cer": 0.3204,
+    "rtf": 0.0589,
+    "substitutions": 27,
+    "deletions": 83,
+    "insertions": 6,
+    "reference_chars": 362
+  },
+  {
+    "audio_id": "R8001_M8004_0120",
+    "cer": 0.29,
+    "rtf": 0.0611,
+    "substitutions": 4,
+    "deletions": 119,
+    "insertions": 2,
+    "reference_chars": 431
+  },
+  {
+    "audio_id": "R8001_M8004_0210",
+    "cer": 0.2708,
+    "rtf": 0.0557,
+    "substitutions": 24,
+    "deletions": 66,
+    "insertions": 1,
+    "reference_chars": 336
+  },
+  {
+    "audio_id": "R8001_M8004_0300",
+    "cer": 0.5254,
+    "rtf": 0.0605,
+    "substitutions": 46,
+    "deletions": 228,
+    "insertions": 5,
+    "reference_chars": 531
+  },
+  {
+    "audio_id": "R8001_M8004_0390",
+    "cer": 0.5178,
+    "rtf": 0.0609,
+    "substitutions": 47,
+    "deletions": 226,
+    "insertions": 3,
+    "reference_chars": 533
+  },
+  {
+    "audio_id": "R8001_M8004_0480",
+    "cer": 0.5206,
+    "rtf": 0.0603,
+    "substitutions": 29,
+    "deletions": 273,
+    "insertions": 1,
+    "reference_chars": 582
+  },
+  {
+    "audio_id": "R8003_M8001_0540",
+    "cer": 0.2708,
+    "rtf": 0.056,
+    "substitutions": 21,
+    "deletions": 64,
+    "insertions": 3,
+    "reference_chars": 325
+  },
+  {
+    "audio_id": "R8003_M8001_0630",
+    "cer": 0.24,
+    "rtf": 0.0608,
+    "substitutions": 12,
+    "deletions": 69,
+    "insertions": 3,
+    "reference_chars": 350
+  },
+  {
+    "audio_id": "R8003_M8001_0720",
+    "cer": 0.3506,
+    "rtf": 0.0609,
+    "substitutions": 23,
+    "deletions": 94,
+    "insertions": 5,
+    "reference_chars": 348
+  },
+  {
+    "audio_id": "R8003_M8001_0810",
+    "cer": 0.198,
+    "rtf": 0.0572,
+    "substitutions": 11,
+    "deletions": 48,
+    "insertions": 1,
+    "reference_chars": 303
+  },
+  {
+    "audio_id": "R8003_M8001_0900",
+    "cer": 0.4914,
+    "rtf": 0.0575,
+    "substitutions": 28,
+    "deletions": 161,
+    "insertions": 12,
+    "reference_chars": 409
+  }
+]

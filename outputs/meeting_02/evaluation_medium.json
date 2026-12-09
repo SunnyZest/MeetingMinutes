@@ -1,0 +1,22 @@
+{
+  "audio_id": "meeting_02",
+  "files": {
+    "transcript": "D:\\ayuyin\\MeetingMinutes\\outputs\\meeting_02\\transcript_medium.json",
+    "reference": "data\\ref\\meeting_02.json",
+    "turns": null
+  },
+  "normalization": "NFKC + 小写 + 去标点与空白",
+  "asr": {
+    "cer": 0.3453,
+    "substitutions": 15,
+    "deletions": 109,
+    "insertions": 1,
+    "reference_chars": 362,
+    "hypothesis_chars": 254,
+    "rtf": 0.1759
+  },
+  "speaker": {
+    "available": false,
+    "reason": "预测里没有 speaker 字段，先跑 speaker_attribution.py"
+  }
+}
