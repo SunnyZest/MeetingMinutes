@@ -1,3 +1,14 @@
 audio_id,source_id,split,duration_s,speakers,consent,reference
 meeting_01,session_R8001_M8004,dev,60.0,3,CC BY-SA 4.0 (AliMeeting Eval),data/ref/meeting_01.json
 meeting_02,session_R8003_M8001,test,60.0,3,CC BY-SA 4.0 (AliMeeting Eval),data/ref/meeting_02.json
+R8001_M8004_0120,R8001_M8004,test,60.0,4,CC BY-SA 4.0 (AliMeeting Eval),data/ref/R8001_M8004_0120.json
+R8001_M8004_0210,R8001_M8004,test,60.0,4,CC BY-SA 4.0 (AliMeeting Eval),data/ref/R8001_M8004_0210.json
+R8001_M8004_0300,R8001_M8004,test,60.0,4,CC BY-SA 4.0 (AliMeeting Eval),data/ref/R8001_M8004_0300.json
+R8001_M8004_0390,R8001_M8004,test,60.0,4,CC BY-SA 4.0 (AliMeeting Eval),data/ref/R8001_M8004_0390.json
+R8001_M8004_0480,R8001_M8004,test,60.0,4,CC BY-SA 4.0 (AliMeeting Eval),data/ref/R8001_M8004_0480.json
+R8003_M8001_0540,R8003_M8001,test,60.0,4,CC BY-SA 4.0 (AliMeeting Eval),data/ref/R8003_M8001_0540.json
+R8003_M8001_0630,R8003_M8001,test,60.0,4,CC BY-SA 4.0 (AliMeeting Eval),data/ref/R8003_M8001_0630.json
+R8003_M8001_0720,R8003_M8001,test,60.0,4,CC BY-SA 4.0 (AliMeeting Eval),data/ref/R8003_M8001_0720.json
+R8003_M8001_0810,R8003_M8001,test,60.0,4,CC BY-SA 4.0 (AliMeeting Eval),data/ref/R8003_M8001_0810.json
+R8003_M8001_0900,R8003_M8001,test,60.0,4,CC BY-SA 4.0 (AliMeeting Eval),data/ref/R8003_M8001_0900.json
+meeting_03,R8001_M8004,dev,150.0,4,CC BY-SA 4.0 (AliMeeting Eval),data/ref/meeting_03.json
