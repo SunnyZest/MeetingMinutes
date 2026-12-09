@@ -48,6 +48,27 @@ _CUDA_DLL_HANDLES: list[object] = []
 _REGISTERED_CUDA_DIRS: set[str] = set()
 
 
+def normalize_loudness(samples, target_db: float = -25.0):
+    """把整段音频的 RMS 拉到目标电平。
+
+    不同录音的采集电平能差 20 dB（AliMeeting 远场某场 RMS -48 dBFS、另一场 -45 dBFS，
+    而现场录音常在 -25 dBFS），电平过低时 VAD 与解码都更容易漏字。
+    """
+    import numpy as np
+
+    if samples is None or len(samples) == 0:
+        return samples
+    rms = float(np.sqrt(np.mean(np.square(samples))))
+    if rms <= 1e-8:
+        return samples
+    gain = (10 ** (target_db / 20.0)) / rms
+    output = samples * gain
+    peak = float(np.max(np.abs(output)))
+    if peak > 0.99:
+        output = output * (0.99 / peak)
+    return output
+
+
 def resolve_model_path(name: str) -> str:
     """优先直接用 models/ 下已下载的快照目录。
 
@@ -138,6 +159,8 @@ INSTALL_HINT = """未安装 faster-whisper，无法进行识别。
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="读 WAV -> ASR -> transcript.json")
+    parser.add_argument("--engine", choices=["whisper", "sensevoice"], default="whisper",
+                        help="识别引擎：whisper（默认）或 sensevoice（中文专用，纯 CPU）")
     parser.add_argument("--audio", type=Path, help="输入 WAV 路径；省略时自动挑选工作区内最大的 WAV")
     parser.add_argument("--model", default="small", help="模型名或本地模型目录，默认 small")
     parser.add_argument("--language", default="zh", help="识别语言，默认 zh")
@@ -154,6 +177,12 @@ def parse_args() -> argparse.Namespace:
                         help="把繁体输出转成简体，默认开启")
     parser.add_argument("--no-simplify", dest="simplify", action="store_false",
                         help="保留模型原始输出，不做繁简转换")
+    parser.add_argument("--normalize-loudness", dest="normalize_loudness",
+                        action="store_true", default=True,
+                        help="整段音量归一化到 -25 dBFS，默认开启")
+    parser.add_argument("--no-normalize-loudness", dest="normalize_loudness",
+                        action="store_false",
+                        help="保持原始音量（对比实验用）")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help="transcript.json 输出路径")
     return parser.parse_args()
 
@@ -389,6 +418,14 @@ def main() -> int:
         print(f"音频不存在：{audio}", file=sys.stderr)
         return 2
 
+    if args.engine == "sensevoice":
+        if args.hotwords:
+            print("SenseVoice 不支持 --hotwords，已忽略（用 --engine whisper 做热词实验）",
+                  file=sys.stderr)
+        from asr_sensevoice import transcribe as sensevoice_transcribe
+
+        return sensevoice_transcribe(audio, args.output, args.language)
+
     try:
         from faster_whisper import WhisperModel
     except ImportError:
@@ -420,8 +457,18 @@ def main() -> int:
         transcribe_options["initial_prompt"] = args.initial_prompt
 
     started = time.perf_counter()
+    audio_input = str(audio)
+    if args.normalize_loudness:
+        try:
+            from faster_whisper import decode_audio
+
+            audio_input = normalize_loudness(decode_audio(str(audio), sampling_rate=16000))
+        except Exception:
+            # 解码失败时把原始路径交给 whisper 自己处理：
+            # 一是保持单测里 mock 掉 transcribe 的用法可用，二是让真正的格式错误由 whisper 报出
+            audio_input = str(audio)
     try:
-        segments, info = model.transcribe(str(audio), **transcribe_options)
+        segments, info = model.transcribe(audio_input, **transcribe_options)
     except TypeError as error:
         if hotwords and "hotwords" in str(error):
             print("当前 faster-whisper 版本不支持 hotwords 参数。\n"
