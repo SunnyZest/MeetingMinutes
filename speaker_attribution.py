@@ -1,24 +1,26 @@
-"""说话人分段：用 Lab1 的端点检测 + Lab2 的 MFCC 聚类，为转录片段补 speaker 字段。
+"""说话人分段：端点检测 + CMVN MFCC/Δ-MFCC（或可选 ONNX 神经嵌入）+ O(N^2) 层次聚类。
 
 用法（PowerShell）：
-    D:\\miniconda3\\envs\\yolov8\\python.exe speaker_attribution.py `
+    .\\.venv\\Scripts\\python.exe speaker_attribution.py `
         --transcript outputs\\transcript\\transcript.json --num-speakers 2
 
     # 人数未知时自动用轮廓系数在 2..max-speakers 之间选
-    D:\\miniconda3\\envs\\yolov8\\python.exe speaker_attribution.py --transcript ...
+    .\\.venv\\Scripts\\python.exe speaker_attribution.py --transcript ...
+
+    # 可选：使用 ONNX 神经说话人嵌入模型（如 WeSpeaker / CAM++，输入 80 维 log-Fbank）
+    .\\.venv\\Scripts\\python.exe speaker_attribution.py --transcript ... `
+        --backend onnx --embedding-model models\\wespeaker_cn.onnx
 
 流程：
     1. 解码音频为 16 kHz 单声道
-    2. 25 ms 帧 / 10 ms 帧移，计算对数能量与过零率，做端点检测
+    2. 25 ms 帧 / 10 ms 帧移，计算对数能量与过零率，做双门限端点检测
     3. 合并短停顿、切分过长区间，得到聚类单元
-    4. 每个单元提取 13 维 MFCC 的均值与标准差（26 维）
-    5. 标准化后用余弦距离的层次聚类（平均连接）
+    4. mfcc 后端：提取 c1..c12 静态 MFCC + 12 维一阶 Δ-MFCC，整场语音帧做 CMVN 消除信道偏色，
+       每单元聚合均值/标准差（48 维）+ Hann 窗抛物线插值平滑 F0/能量（5 维），清音 F0 中位数插补
+       onnx 后端：提取 80 维 log-Fbank 送入 ONNX 说话人编码器，得到 L2 归一化嵌入向量
+    5. O(N^2) Lance-Williams 余弦平均连接层次聚类
     6. 聚类单元按首次出现映射为 SPEAKER_00…
     7. 按时间交集把说话人写入每个 ASR 片段，并记录重叠比例
-
-说明：
-    - 这是课程项目内的简化 diarization，不是说话人识别，没有注册名单。
-    - 抢话、重叠、极短片段会让归属出错，这些片段会在 speaker_mixed 中标出。
 """
 
 from __future__ import annotations
@@ -30,6 +32,8 @@ from pathlib import Path
 
 import numpy as np
 
+from common import atomic_write_json, load_json
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_TRANSCRIPT = SCRIPT_DIR / "outputs" / "transcript" / "transcript.json"
 DEFAULT_OUTPUT = SCRIPT_DIR / "outputs" / "diarization" / "transcript_with_speaker.json"
@@ -40,9 +44,14 @@ FRAME_SAMPLES = 400          # 25 ms
 HOP_SAMPLES = 160            # 10 ms
 N_FFT = 512
 N_MELS = 40
-N_MFCC = 13
+N_MFCC = 13                  # 保留 c1..c12（丢弃与能量冗余的 c0）
+N_STATIC_MFCC = N_MFCC - 1   # 12 维静态 MFCC
+ACOUSTIC_DIM = 4 * N_STATIC_MFCC  # (12 static + 12 delta) * (mean + std) = 48
+PROSODY_DIM = 5              # f0_mean, f0_std, voiced_ratio, energy_mean, energy_std
 PREEMPHASIS = 0.97
 EPS = 1e-12
+
+ONNX_N_MELS = 80
 
 SPEECH_ENTER_RATIO = 0.35    # 进入语音：噪声底 + 0.35 × 动态范围
 SPEECH_EXIT_RATIO = 0.15     # 退出语音：噪声底 + 0.15 × 动态范围
@@ -57,10 +66,11 @@ F0_FRAME_SAMPLES = 800       # 50 ms，覆盖 60 Hz 的 3 个周期
 F0_MIN_HZ = 60.0
 F0_MAX_HZ = 400.0
 VOICING_THRESHOLD = 0.30
+DEFAULT_PROSODY_WEIGHT = 0.5
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="基于 MFCC 聚类的说话人分段")
+    parser = argparse.ArgumentParser(description="基于 MFCC/ONNX 聚类的说话人分段")
     parser.add_argument("--transcript", type=Path, default=DEFAULT_TRANSCRIPT)
     parser.add_argument("--audio", type=Path, help="原始音频；省略时读取 transcript 里的 path")
     parser.add_argument("--num-speakers", type=int, default=0, help="已知人数；0 表示自动选择")
@@ -69,18 +79,20 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--min-turn-ms", type=int, default=300)
     parser.add_argument("--min-region-ms", dest="min_region_ms", type=int, default=MIN_REGION_MS,
                         help="短于此值的语音区间直接丢弃，默认 300 毫秒")
-    parser.add_argument("--prosody-weight", dest="prosody_weight", type=float, default=6.0,
-                        help="F0/能量特征在聚类中的权重，默认 6.0")
+    parser.add_argument("--prosody-weight", dest="prosody_weight", type=float, default=DEFAULT_PROSODY_WEIGHT,
+                        help="F0/能量特征在聚类中的权重，默认 0.5（让声学音色特征占主导）")
+    parser.add_argument("--backend", choices=["mfcc", "onnx"], default="mfcc",
+                        help="声纹特征后端：mfcc（默认）或 onnx（神经说话人嵌入）")
+    parser.add_argument("--embedding-model", dest="embedding_model", type=Path, default=None,
+                        help="ONNX 说话人嵌入模型路径（--backend onnx 时必填）")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--turns-output", type=Path, default=DEFAULT_TURNS)
     return parser.parse_args()
 
 
 def load_transcript(path: Path) -> dict:
-    if not path.is_file():
-        raise FileNotFoundError(f"转录文件不存在：{path}")
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data.get("segments"), list):
+    data = load_json(path)
+    if not isinstance(data, dict) or not isinstance(data.get("segments"), list):
         raise ValueError("transcript.json 缺少 segments 列表")
     return data
 
@@ -279,11 +291,11 @@ def mel_to_hz(mel: np.ndarray) -> np.ndarray:
     return 700 * (10 ** (mel / 2595) - 1)
 
 
-def mel_filterbank() -> np.ndarray:
-    edges = mel_to_hz(np.linspace(hz_to_mel(np.array(0.0)), hz_to_mel(np.array(SAMPLE_RATE / 2)), N_MELS + 2))
+def mel_filterbank(n_mels: int = N_MELS, fmin: float = 0.0, fmax: float = SAMPLE_RATE / 2) -> np.ndarray:
+    edges = mel_to_hz(np.linspace(hz_to_mel(np.array(fmin)), hz_to_mel(np.array(fmax)), n_mels + 2))
     fft_hz = np.fft.rfftfreq(N_FFT, d=1 / SAMPLE_RATE)
-    bank = np.zeros((N_MELS, fft_hz.size), dtype=np.float64)
-    for band in range(N_MELS):
+    bank = np.zeros((n_mels, fft_hz.size), dtype=np.float64)
+    for band in range(n_mels):
         left, center, right = edges[band:band + 3]
         rising = (fft_hz - left) / max(center - left, EPS)
         falling = (right - fft_hz) / max(right - center, EPS)
@@ -300,12 +312,29 @@ def dct_matrix(n_mels: int = N_MELS) -> np.ndarray:
     return matrix
 
 
-MEL_BANK = mel_filterbank()
-DCT_MATRIX = dct_matrix()
+MEL_BANK = mel_filterbank(N_MELS, 0.0, SAMPLE_RATE / 2)
+FBANK80_BANK = mel_filterbank(ONNX_N_MELS, 20.0, 7600.0)
+DCT_MATRIX = dct_matrix(N_MELS)
 WINDOW = np.hanning(FRAME_SAMPLES)
+F0_WINDOW = np.hanning(F0_FRAME_SAMPLES)
 
 
-def region_feature(waveform: np.ndarray, start: float, end: float) -> np.ndarray | None:
+def compute_deltas(features: np.ndarray, width: int = 2) -> np.ndarray:
+    """计算一阶差分特征 Δ（输入 shape=(D, T)，边缘复制填充）。"""
+    if features.ndim != 2:
+        raise ValueError("features must be 2D (D, T)")
+    if features.shape[1] < 2:
+        return np.zeros_like(features)
+    padded = np.pad(features, ((0, 0), (width, width)), mode="edge")
+    denom = 2.0 * sum(n * n for n in range(1, width + 1))
+    delta = np.zeros_like(features, dtype=np.float64)
+    for n in range(1, width + 1):
+        delta += n * (padded[:, width + n:width + n + features.shape[1]]
+                      - padded[:, width - n:width - n + features.shape[1]])
+    return delta / denom
+
+
+def _slice_segment(waveform: np.ndarray, start: float, end: float) -> np.ndarray | None:
     first = int(round(start * SAMPLE_RATE))
     last = int(round(end * SAMPLE_RATE))
     first = max(0, first - FRAME_SAMPLES // 2)
@@ -313,6 +342,18 @@ def region_feature(waveform: np.ndarray, start: float, end: float) -> np.ndarray
     if segment.size < FRAME_SAMPLES:
         segment = np.pad(segment, (0, FRAME_SAMPLES - segment.size))
     if segment.size < 2:
+        return None
+    return segment
+
+
+def _extract_unit_acoustic_and_prosody(
+    waveform: np.ndarray,
+    start: float,
+    end: float,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """提取单个聚类单元的逐帧 (c1..c12 + Δc1..c12) 与 5 维韵律统计。"""
+    segment = _slice_segment(waveform, start, end)
+    if segment is None:
         return None
 
     pre = np.empty_like(segment)
@@ -327,7 +368,11 @@ def region_feature(waveform: np.ndarray, start: float, end: float) -> np.ndarray
     spectrum = np.fft.rfft(frames, n=N_FFT, axis=1)
     power = np.abs(spectrum) ** 2
     log_mel = np.log(np.maximum(MEL_BANK @ power.T, EPS))
-    mfcc = (DCT_MATRIX @ log_mel)[:N_MFCC]
+    mfcc_all = (DCT_MATRIX @ log_mel)[:N_MFCC]
+    # 丢弃与能量冗余的 c0，仅取 c1..c12 并拼接一阶 Δ-MFCC -> 24 维
+    static_mfcc = mfcc_all[1:N_MFCC]
+    delta_mfcc = compute_deltas(static_mfcc, width=2)
+    acoustic_frames = np.vstack([static_mfcc, delta_mfcc])  # (24, T)
 
     energy = np.log(np.mean(raw_frames * raw_frames, axis=1) + EPS)
     f0 = estimate_f0(segment)
@@ -335,16 +380,172 @@ def region_feature(waveform: np.ndarray, start: float, end: float) -> np.ndarray
     f0_mean = float(np.mean(voiced)) if voiced.size else 0.0
     f0_std = float(np.std(voiced)) if voiced.size else 0.0
     voiced_ratio = float(np.mean(f0 > 0)) if f0.size else 0.0
+    prosody = np.array([f0_mean, f0_std, voiced_ratio, float(energy.mean()), float(energy.std())],
+                       dtype=np.float64)
+    return acoustic_frames, prosody
 
+
+def region_feature(waveform: np.ndarray, start: float, end: float) -> np.ndarray | None:
+    """提取单段 53 维特征（24 维 c1..c12 + Δ 的均值与标准差共 48 维 + 5 维韵律）。"""
+    extracted = _extract_unit_acoustic_and_prosody(waveform, start, end)
+    if extracted is None:
+        return None
+    acoustic_frames, prosody = extracted
     return np.concatenate([
-        mfcc.mean(axis=1),
-        mfcc.std(axis=1),
-        np.array([f0_mean, f0_std, voiced_ratio, energy.mean(), energy.std()]),
+        acoustic_frames.mean(axis=1),
+        acoustic_frames.std(axis=1),
+        prosody,
     ])
 
 
+def extract_mfcc_features(
+    waveform: np.ndarray,
+    units: list[tuple[float, float]],
+) -> tuple[list[np.ndarray], list[tuple[float, float]]]:
+    """对整场全部语音帧做 CMVN 后再按单元聚合均值/标准差，并拼接韵律特征。"""
+    unit_frames: list[np.ndarray] = []
+    unit_prosody: list[np.ndarray] = []
+    kept: list[tuple[float, float]] = []
+
+    for start, end in units:
+        extracted = _extract_unit_acoustic_and_prosody(waveform, start, end)
+        if extracted is None:
+            continue
+        acoustic_frames, prosody = extracted
+        if not (np.isfinite(acoustic_frames).all() and np.isfinite(prosody).all()):
+            continue
+        unit_frames.append(acoustic_frames)
+        unit_prosody.append(prosody)
+        kept.append((start, end))
+
+    if not unit_frames:
+        return [], []
+
+    # 整场语音帧级别的 CMVN（消除麦克风频响与信道偏色）
+    all_frames = np.concatenate(unit_frames, axis=1)
+    cmvn_mean = all_frames.mean(axis=1, keepdims=True)
+    cmvn_std = all_frames.std(axis=1, keepdims=True)
+    cmvn_std = np.where(cmvn_std < 1e-8, 1.0, cmvn_std)
+
+    vectors: list[np.ndarray] = []
+    for acoustic_frames, prosody in zip(unit_frames, unit_prosody):
+        normed = (acoustic_frames - cmvn_mean) / cmvn_std
+        vec = np.concatenate([
+            normed.mean(axis=1),
+            normed.std(axis=1),
+            prosody,
+        ])
+        vectors.append(vec)
+    return vectors, kept
+
+
+def impute_unvoiced_f0(features: np.ndarray, f0_mean_col: int = -5, voiced_ratio_col: int = -3) -> np.ndarray:
+    """标准化前，把无浊音单元的 f0_mean 用所有浊音单元的中位数插补，避免 0 值拉偏 z-score。"""
+    result = np.array(features, dtype=np.float64, copy=True)
+    if result.ndim != 2 or result.shape[0] == 0:
+        return result
+    f0_vals = result[:, f0_mean_col]
+    voiced_ratios = result[:, voiced_ratio_col]
+    voiced_mask = (f0_vals > 0.0) & (voiced_ratios > 0.0)
+    if np.any(voiced_mask) and not np.all(voiced_mask):
+        median_f0 = float(np.median(f0_vals[voiced_mask]))
+        result[~voiced_mask, f0_mean_col] = median_f0
+    return result
+
+
+def compute_log_fbank(segment: np.ndarray, n_mels: int = ONNX_N_MELS) -> np.ndarray:
+    """提取 80 维 log-Fbank（shape=(T, 80)，含句级 CMN），适配 WeSpeaker / CAM++ ONNX 模型。"""
+    if segment.size < FRAME_SAMPLES:
+        segment = np.pad(segment, (0, FRAME_SAMPLES - segment.size))
+    pre = np.empty_like(segment, dtype=np.float64)
+    pre[0] = segment[0]
+    pre[1:] = segment[1:] - PREEMPHASIS * segment[:-1]
+
+    total = 1 + (pre.size - FRAME_SAMPLES) // HOP_SAMPLES
+    offsets = np.arange(FRAME_SAMPLES)
+    starts = np.arange(total) * HOP_SAMPLES
+    frames = pre[starts[:, None] + offsets[None, :]] * WINDOW
+    spectrum = np.fft.rfft(frames, n=N_FFT, axis=1)
+    power = np.abs(spectrum) ** 2
+    bank = FBANK80_BANK if n_mels == ONNX_N_MELS else mel_filterbank(n_mels, 20.0, 7600.0)
+    fbank = np.log(np.maximum(power @ bank.T, EPS))  # (T, n_mels)
+    fbank -= fbank.mean(axis=0, keepdims=True)
+    return fbank.astype(np.float32)
+
+
+class OnnxSpeakerEncoder:
+    """通用 ONNX 说话人嵌入编码器封装（支持 WeSpeaker / CAM++ 等 80 维 Fbank 模型）。"""
+
+    def __init__(self, model_path: Path | str) -> None:
+        try:
+            import onnxruntime as ort
+        except ImportError as error:
+            raise ImportError("缺少 onnxruntime，无法启用 --backend onnx：pip install onnxruntime") from error
+
+        self.model_path = Path(model_path)
+        if not self.model_path.is_file():
+            raise FileNotFoundError(f"ONNX 说话人模型不存在：{self.model_path}")
+
+        opts = ort.SessionOptions()
+        opts.log_severity_level = 3
+        self.session = ort.InferenceSession(
+            str(self.model_path),
+            providers=["CPUExecutionProvider"],
+            sess_options=opts,
+        )
+        inp = self.session.get_inputs()[0]
+        self.input_name = inp.name
+        shape = list(inp.shape) if inp.shape else []
+        # 判断模型期望 (B, T, 80) 还是 (B, 80, T)
+        self.channel_first = (
+            len(shape) == 3
+            and isinstance(shape[1], int) and shape[1] == ONNX_N_MELS
+            and not (isinstance(shape[2], int) and shape[2] == ONNX_N_MELS)
+        )
+
+    def encode(self, segment: np.ndarray) -> np.ndarray:
+        fbank = compute_log_fbank(segment, n_mels=ONNX_N_MELS)
+        if self.channel_first:
+            tensor = fbank.T[None, :, :]  # (1, 80, T)
+        else:
+            tensor = fbank[None, :, :]    # (1, T, 80)
+        outputs = self.session.run(None, {self.input_name: tensor})
+        emb = np.asarray(outputs[0], dtype=np.float64).reshape(-1)
+        norm = float(np.linalg.norm(emb))
+        return emb / max(norm, EPS)
+
+
+def extract_onnx_features(
+    waveform: np.ndarray,
+    units: list[tuple[float, float]],
+    model_path: Path | str,
+) -> tuple[list[np.ndarray], list[tuple[float, float]]]:
+    encoder = OnnxSpeakerEncoder(model_path)
+    vectors: list[np.ndarray] = []
+    kept: list[tuple[float, float]] = []
+    for start, end in units:
+        segment = _slice_segment(waveform, start, end)
+        if segment is None:
+            continue
+        vec = encoder.encode(segment)
+        if vec.size and np.isfinite(vec).all():
+            vectors.append(vec)
+            kept.append((start, end))
+    return vectors, kept
+
+
+def _median_filter_3(values: np.ndarray) -> np.ndarray:
+    """3 帧中值平滑，抑制单帧倍频/半频跳变与孤立清浊误判。"""
+    n = values.size
+    if n < 3:
+        return values.copy()
+    padded = np.pad(values, (1, 1), mode="edge")
+    stacked = np.vstack([padded[:-2], padded[1:-1], padded[2:]])
+    return np.median(stacked, axis=0)
+
+
 def estimate_f0(segment: np.ndarray) -> np.ndarray:
-    """自相关基频估计，返回逐帧 F0；清音帧记为 0。"""
+    """加 Hann 窗 + 抛物线峰值插值 + 3 帧中值平滑的自相关基频估计；清音帧记为 0。"""
     if segment.size < F0_FRAME_SAMPLES:
         segment = np.pad(segment, (0, F0_FRAME_SAMPLES - segment.size))
     total = 1 + (segment.size - F0_FRAME_SAMPLES) // HOP_SAMPLES
@@ -352,9 +553,10 @@ def estimate_f0(segment: np.ndarray) -> np.ndarray:
     starts = np.arange(total) * HOP_SAMPLES
     frames = segment[starts[:, None] + offsets[None, :]].astype(np.float64)
     frames -= frames.mean(axis=1, keepdims=True)
+    windowed = frames * F0_WINDOW
 
     n_fft = 1 << int(np.ceil(np.log2(2 * F0_FRAME_SAMPLES)))
-    spectrum = np.fft.rfft(frames, n=n_fft, axis=1)
+    spectrum = np.fft.rfft(windowed, n=n_fft, axis=1)
     autocorr = np.fft.irfft(np.abs(spectrum) ** 2, n=n_fft, axis=1)[:, :F0_FRAME_SAMPLES]
     autocorr /= np.maximum(autocorr[:, :1], EPS)
 
@@ -368,11 +570,28 @@ def estimate_f0(segment: np.ndarray) -> np.ndarray:
     local_peak[:, 1:-1] = (region[:, 1:-1] >= region[:, :-2]) & (region[:, 1:-1] >= region[:, 2:])
     candidate = local_peak & (region >= threshold[:, None])
     has_candidate = candidate.any(axis=1)
-    best = np.where(has_candidate, np.argmax(candidate, axis=1), np.argmax(region, axis=1))
+    best_rel = np.where(has_candidate, np.argmax(candidate, axis=1), np.argmax(region, axis=1))
 
-    f0 = SAMPLE_RATE / (best + min_lag).astype(np.float64)
+    # 抛物线插值获得亚采样精度延迟
+    lags = (best_rel + min_lag).astype(np.float64)
+    width = region.shape[1]
+    interior = (best_rel > 0) & (best_rel < width - 1)
+    if np.any(interior):
+        rows = np.where(interior)[0]
+        k = best_rel[rows]
+        alpha = region[rows, k - 1]
+        beta = region[rows, k]
+        gamma = region[rows, k + 1]
+        denom = alpha - 2.0 * beta + gamma
+        valid_curve = denom < -1e-12
+        delta = np.zeros_like(denom)
+        delta[valid_curve] = 0.5 * (alpha[valid_curve] - gamma[valid_curve]) / denom[valid_curve]
+        delta = np.clip(delta, -0.5, 0.5)
+        lags[rows] += delta
+
+    f0 = SAMPLE_RATE / np.maximum(lags, 1.0)
     f0[peak < VOICING_THRESHOLD] = 0.0
-    return f0
+    return _median_filter_3(f0)
 
 
 def standardize(features: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray:
@@ -385,11 +604,11 @@ def standardize(features: np.ndarray, weights: np.ndarray | None = None) -> np.n
     return normalized
 
 
-def feature_weights(prosody_weight: float) -> np.ndarray:
-    """MFCC 均值/标准差各占 1，F0 与能量共 5 维按 prosody_weight 加权。"""
+def feature_weights(prosody_weight: float, acoustic_dim: int = ACOUSTIC_DIM) -> np.ndarray:
+    """声学特征（MFCC + Δ 的均值/标准差，48 维）权重为 1，F0 与能量 5 维按 prosody_weight 加权。"""
     return np.concatenate([
-        np.ones(2 * N_MFCC),
-        np.full(5, max(prosody_weight, 0.0)),
+        np.ones(acoustic_dim, dtype=np.float64),
+        np.full(PROSODY_DIM, max(prosody_weight, 0.0), dtype=np.float64),
     ])
 
 
@@ -404,45 +623,103 @@ def silhouette(features: np.ndarray, labels: np.ndarray) -> float:
     if unique.size < 2:
         return -1.0
     distance = 1.0 - cosine_similarity(features)
-    scores = []
-    for index in range(features.shape[0]):
-        own = labels[index]
-        same = np.where(labels == own)[0]
-        same = same[same != index]
-        if same.size == 0:
-            scores.append(0.0)
+    n = features.shape[0]
+    scores = np.zeros(n, dtype=np.float64)
+    cluster_indices = {int(c): np.where(labels == c)[0] for c in unique}
+    for own, own_idx in cluster_indices.items():
+        if own_idx.size <= 1:
+            scores[own_idx] = 0.0
             continue
-        a = float(np.mean(distance[index, same]))
-        b = min(
-            float(np.mean(distance[index, np.where(labels == other)[0]]))
-            for other in unique if other != own
-        )
-        scores.append((b - a) / max(a, b) if max(a, b) > 0 else 0.0)
+        # 簇内平均距离（排除自身距离 0）
+        a = distance[np.ix_(own_idx, own_idx)].sum(axis=1) / (own_idx.size - 1)
+        b = np.full(own_idx.size, np.inf, dtype=np.float64)
+        for other, other_idx in cluster_indices.items():
+            if other == own:
+                continue
+            mean_other = distance[np.ix_(own_idx, other_idx)].mean(axis=1)
+            b = np.minimum(b, mean_other)
+        denom = np.maximum(a, b)
+        scores[own_idx] = np.where(denom > 0, (b - a) / denom, 0.0)
     return float(np.mean(scores))
 
 
 def agglomerative(features: np.ndarray, k: int) -> np.ndarray:
-    """平均连接的层次聚类，余弦相似度取最大者为优先合并。"""
+    """O(N^2) Lance-Williams 增量平均连接层次聚类（余弦相似度最大优先合并）。"""
     count = features.shape[0]
-    similarity = cosine_similarity(features)
-    clusters: list[list[int]] = [[i] for i in range(count)]
+    if count <= 1 or k >= count:
+        return np.arange(count, dtype=int)
+    k = max(1, int(k))
 
-    while len(clusters) > k:
-        best_pair = (0, 1)
-        best_score = -np.inf
-        for a in range(len(clusters)):
-            for b in range(a + 1, len(clusters)):
-                score = float(similarity[np.ix_(clusters[a], clusters[b])].mean())
-                if score > best_score:
-                    best_score = score
-                    best_pair = (a, b)
-        a, b = best_pair
-        clusters[a] = clusters[a] + clusters[b]
-        del clusters[b]
+    sim = cosine_similarity(features).astype(np.float64, copy=True)
+    np.fill_diagonal(sim, -np.inf)
+
+    sizes = np.ones(count, dtype=np.float64)
+    active = np.ones(count, dtype=bool)
+    members: list[list[int]] = [[i] for i in range(count)]
+
+    # 每行维护当前最佳合并伙伴及最高相似度，避免每轮 O(N^2) 全矩阵扫描
+    best_j = np.argmax(sim, axis=1)
+    best_val = sim[np.arange(count), best_j]
+    active_count = count
+
+    while active_count > k:
+        a = int(np.argmax(best_val))
+        b = int(best_j[a])
+        if a > b:
+            a, b = b, a
+
+        na, nb = sizes[a], sizes[b]
+        total_size = na + nb
+        # Lance-Williams 平均连接更新：s(A∪B, C) = (|A|*s(A,C) + |B|*s(B,C)) / (|A|+|B|)
+        new_row = (na * sim[a] + nb * sim[b]) / total_size
+        new_row[~active] = -np.inf
+        new_row[a] = -np.inf
+        new_row[b] = -np.inf
+
+        sim[a, :] = new_row
+        sim[:, a] = new_row
+        sim[b, :] = -np.inf
+        sim[:, b] = -np.inf
+
+        sizes[a] = total_size
+        active[b] = False
+        best_val[b] = -np.inf
+        best_j[b] = -1
+        members[a].extend(members[b])
+        members[b] = []
+        active_count -= 1
+
+        if active_count <= k:
+            break
+
+        # 更新新簇 a 的最佳伙伴
+        ja = int(np.argmax(sim[a]))
+        best_j[a] = ja
+        best_val[a] = sim[a, ja]
+
+        # 对受影响的活跃行（原最佳伙伴是 a 或 b）重算最大值；其余行只需 O(N) 与列 a 比较
+        affected = active & ((best_j == a) | (best_j == b))
+        affected[a] = False
+        if np.any(affected):
+            affected_rows = np.where(affected)[0]
+            sub_j = np.argmax(sim[affected_rows], axis=1)
+            best_j[affected_rows] = sub_j
+            best_val[affected_rows] = sim[affected_rows, sub_j]
+
+        unaffected = active & (~affected)
+        unaffected[a] = False
+        if np.any(unaffected):
+            col_a = sim[:, a]
+            improved = unaffected & (col_a > best_val)
+            best_val[improved] = col_a[improved]
+            best_j[improved] = a
 
     labels = np.empty(count, dtype=int)
-    for cluster_index, members in enumerate(clusters):
-        labels[members] = cluster_index
+    cluster_id = 0
+    for idx in range(count):
+        if active[idx]:
+            labels[members[idx]] = cluster_id
+            cluster_id += 1
     return labels
 
 
@@ -520,6 +797,10 @@ def main() -> int:
         print("转录里没有片段，先完成 ASR。", file=sys.stderr)
         return 2
 
+    if args.backend == "onnx" and not args.embedding_model:
+        print("使用 --backend onnx 时必须指定 --embedding-model <path.onnx>。", file=sys.stderr)
+        return 2
+
     audio = args.audio or Path((transcript.get("audio") or {}).get("path", ""))
     if not audio.is_file():
         print(f"音频不存在：{audio}\n用 --audio 指定原始录音。", file=sys.stderr)
@@ -543,17 +824,26 @@ def main() -> int:
         print("端点检测没有找到语音区间，检查录音音量或降低阈值。", file=sys.stderr)
         return 4
 
-    features, kept = [], []
-    for start, end in units:
-        vector = region_feature(waveform, start, end)
-        if vector is not None and np.isfinite(vector).all():
-            features.append(vector)
-            kept.append((start, end))
+    if args.backend == "onnx":
+        try:
+            features, kept = extract_onnx_features(waveform, units, args.embedding_model)
+        except (FileNotFoundError, ImportError, Exception) as error:
+            print(f"ONNX 说话人特征提取失败：{error}", file=sys.stderr)
+            return 3
+    else:
+        features, kept = extract_mfcc_features(waveform, units)
+
     if len(features) < 2:
         print("可用于聚类的区间不足两个，无法区分说话人。", file=sys.stderr)
         return 4
 
-    matrix = standardize(np.vstack(features), feature_weights(args.prosody_weight))
+    raw_matrix = np.vstack(features)
+    if args.backend == "onnx":
+        matrix = raw_matrix
+    else:
+        imputed = impute_unvoiced_f0(raw_matrix)
+        matrix = standardize(imputed, feature_weights(args.prosody_weight))
+
     labels, k, score = choose_clusters(matrix, args.num_speakers, args.max_speakers)
     raw_turns = [
         {"start": start, "end": end, "label": int(label)}
@@ -580,20 +870,24 @@ def main() -> int:
         entry["turn_count"] += 1
 
     params = {
+        "backend": args.backend,
+        "embedding_model": str(args.embedding_model) if args.embedding_model else None,
         "sample_rate": SAMPLE_RATE,
         "frame_ms": round(FRAME_SAMPLES / SAMPLE_RATE * 1000, 1),
         "hop_ms": round(HOP_SAMPLES / SAMPLE_RATE * 1000, 1),
-        "n_mels": N_MELS,
-        "n_mfcc": N_MFCC,
+        "n_mels": ONNX_N_MELS if args.backend == "onnx" else N_MELS,
+        "n_mfcc": N_STATIC_MFCC if args.backend == "mfcc" else None,
+        "delta_mfcc": args.backend == "mfcc",
+        "cmvn": args.backend == "mfcc",
         "merge_gap_ms": args.merge_gap_ms,
         "min_turn_ms": args.min_turn_ms,
         "num_speakers": k,
         "max_speakers": args.max_speakers,
         "requested_speakers": args.num_speakers,
-        "prosody_weight": args.prosody_weight,
+        "prosody_weight": args.prosody_weight if args.backend == "mfcc" else None,
         "min_region_ms": args.min_region_ms,
         "smooth_turn_ms": 600,
-        "method": "cosine-average-link",
+        "method": "cosine-average-link-lw",
         "silhouette": round(score, 4),
     }
 
@@ -608,17 +902,18 @@ def main() -> int:
         "turns_path": str(args.turns_output),
     }
 
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-    args.turns_output.parent.mkdir(parents=True, exist_ok=True)
-    args.turns_output.write_text(
-        json.dumps({"audio_id": (transcript.get("audio") or {}).get("audio_id"),
-                    "params": params, "speaker_stats": stats, "turns": turns},
-                   ensure_ascii=False, indent=2),
-        encoding="utf-8",
+    atomic_write_json(args.output, result)
+    atomic_write_json(
+        args.turns_output,
+        {
+            "audio_id": (transcript.get("audio") or {}).get("audio_id"),
+            "params": params,
+            "speaker_stats": stats,
+            "turns": turns,
+        },
     )
 
-    print(f"语音区间：{len(regions)} 段，聚类单元：{len(kept)} 个")
+    print(f"后端：{args.backend}    语音区间：{len(regions)} 段，聚类单元：{len(kept)} 个")
     print(f"聚类结果：k={k}，轮廓系数 {score:.3f}")
     for name, entry in stats.items():
         print(f"  {name}: {entry['speech_s']:.1f} 秒 / {entry['turn_count']} 段")

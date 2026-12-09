@@ -1,34 +1,40 @@
 """读取音频 -> faster-whisper 转录 -> 保存 transcript.json -> 打印前 3 条片段。
 
 用法（PowerShell）：
-    D:\\miniconda3\\envs\\yolov8\\python.exe transcribe.py --audio 你的录音.wav
+    .\\.venv\\Scripts\\python.exe transcribe.py --audio 你的录音.wav
 
     # 不指定 --audio 时，优先从 data/raw 里挑体积最大的音频（wav/m4a/mp3 等）
-    D:\\miniconda3\\envs\\yolov8\\python.exe transcribe.py
+    .\\.venv\\Scripts\\python.exe transcribe.py
 
     # 加入领域热词（A/B 对照的 B 组）
-    D:\\miniconda3\\envs\\yolov8\\python.exe transcribe.py --audio 会议.wav --hotwords "小岚,南侧风扇,预加重"
+    .\\.venv\\Scripts\\python.exe transcribe.py --audio 会议.wav --hotwords "小岚,南侧风扇,预加重"
 
 依赖：
     pip install faster-whisper
+    # 可选 GPU 轻量运行库（无需 PyTorch）：
+    pip install nvidia-cublas-cu12 nvidia-cudnn-cu12 nvidia-cuda-nvrtc-cu12
 
 首次运行会把模型下载到 ./models 目录。GPU 可用时自动选 cuda + float16，
 否则退回 cpu + int8；若显存或内存不足，用 --model base 或 --compute-type int8。
-Windows 上会自动把 torch 的 CUDA 运行库目录加入 DLL 搜索路径，避免
-cublas64_12.dll 找不到而误退回 CPU。
+Windows 上会自动把 nvidia CUDA 运行库与 torch/lib（如存在）加入 DLL 搜索路径，
+避免 cublas64_12.dll / cudnn 找不到而误退回 CPU 或运行时崩溃。
 """
 
 from __future__ import annotations
 
 import argparse
+import ctypes
+import importlib
 import json
 import os
 import re
+import site
 import sys
 import time
 import wave
 from pathlib import Path
 
+from common import atomic_write_json
 from zh_text import available as zh_available
 from zh_text import to_simplified
 
@@ -36,6 +42,10 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 WORKSPACE_DIR = SCRIPT_DIR.parent
 MODEL_DIR = SCRIPT_DIR / "models"
 DEFAULT_OUTPUT = SCRIPT_DIR / "outputs" / "transcript" / "transcript.json"
+
+# 保持 Windows os.add_dll_directory 返回的句柄不被 GC 回收，否则搜索目录会被移除
+_CUDA_DLL_HANDLES: list[object] = []
+_REGISTERED_CUDA_DIRS: set[str] = set()
 
 
 def resolve_model_path(name: str) -> str:
@@ -55,33 +65,74 @@ def resolve_model_path(name: str) -> str:
     return name
 
 
-# Whisper 在静音或噪声上会凭空编出来的常见句子，多见于视频、字幕类语料
-HALLUCINATION_PATTERNS = (
+# 强幻觉模式：几乎只出现在视频字幕/片尾的无歧义噪声串，任何置信度都过滤
+STRONG_HALLUCINATION_PATTERNS = (
     "字幕by", "字幕由", "字幕提供", "字幕制作", "字幕组", "中文字幕", "amara.org",
-    "请订阅", "订阅频道", "订阅", "点赞", "转发", "本视频", "视频来源",
-    "感谢观看", "谢谢观看", "谢谢收看", "收看", "未完待续",
-    "明镜与点点", "ming pao", "subscribe",
+    "感谢观看", "谢谢观看", "谢谢收看", "未完待续",
+    "明镜与点点", "ming pao",
 )
 
+# 弱幻觉模式：正常会议也可能说到（如“订阅制”“转发邮件”），仅在短句且低置信/精确片尾短语时过滤
+WEAK_HALLUCINATION_PATTERNS = (
+    "订阅", "点赞", "转发", "收看", "subscribe", "本视频", "视频来源",
+)
 
-def is_hallucination(text: str) -> bool:
-    """判断是不是典型的 whisper 幻觉输出。"""
-    normalized = text.strip().lower()
+EXACT_WEAK_HALLUCINATIONS = frozenset({
+    "请订阅", "订阅频道", "请订阅频道", "点赞转发", "请点赞", "点赞订阅",
+    "请点赞订阅", "点赞评论转发", "感谢收看", "欢迎收看", "请转发",
+    "订阅", "点赞", "转发", "收看", "subscribe",
+})
+
+# 兼容旧引用
+HALLUCINATION_PATTERNS = STRONG_HALLUCINATION_PATTERNS + WEAK_HALLUCINATION_PATTERNS
+
+_PUNCT_RE = re.compile(r"[\s，。！？、,.!?;；:：\"'“”‘’（）()\[\]【】\-—~～]+")
+
+
+def is_hallucination(
+    text: str,
+    avg_logprob: float | None = None,
+    no_speech_prob: float | None = None,
+    compression_ratio: float | None = None,
+) -> bool:
+    """判断是不是典型的 Whisper 幻觉输出。
+
+    将无歧义字幕/片尾模式（强模式）与日常会议可能出现的词（弱模式）分离，
+    避免把“订阅制方案”“转发邮件”这类正常发言误杀。
+    """
+    normalized = str(text or "").strip().lower()
     if not normalized:
         return True
-    if any(pattern in normalized for pattern in HALLUCINATION_PATTERNS):
+    if any(pattern in normalized for pattern in STRONG_HALLUCINATION_PATTERNS):
         return True
     # 同一两个字反复堆出来的，如"零零零零零零零零"
-    if len(normalized) >= 8 and len(set(normalized)) <= 2:
+    compact = _PUNCT_RE.sub("", normalized)
+    if not compact:
         return True
+    if len(compact) >= 8 and len(set(compact)) <= 2:
+        return True
+
+    if any(pattern in normalized for pattern in WEAK_HALLUCINATION_PATTERNS):
+        if len(compact) <= 12:
+            if compact in EXACT_WEAK_HALLUCINATIONS:
+                return True
+            low_confidence = (
+                (avg_logprob is not None and avg_logprob < -0.7)
+                or (no_speech_prob is not None and no_speech_prob > 0.6)
+                or (compression_ratio is not None and compression_ratio > 2.2)
+            )
+            if low_confidence:
+                return True
     return False
+
 
 INSTALL_HINT = """未安装 faster-whisper，无法进行识别。
 
 安装命令：
-    D:\\miniconda3\\envs\\yolov8\\python.exe -m pip install faster-whisper
+    .\\.venv\\Scripts\\python.exe -m pip install faster-whisper
 
-如需 GPU 推理，请确认当前环境已装好 CUDA 版 PyTorch（yolov8 环境已满足）。
+如需轻量 CUDA GPU 推理（无需安装 PyTorch）：
+    uv pip install --python .venv\\Scripts\\python.exe nvidia-cublas-cu12 nvidia-cudnn-cu12 nvidia-cuda-nvrtc-cu12
 """
 
 
@@ -154,33 +205,117 @@ def wav_sample_rate(path: Path) -> int | None:
         return None
 
 
-def cuda_available() -> bool:
-    register_torch_cuda_dlls()
+def _candidate_cuda_dll_dirs() -> list[Path]:
+    """收集 nvidia-*-cu12 与 torch/lib 下的 CUDA DLL 目录。"""
+    candidates: list[Path] = []
+    seen: set[str] = set()
+
+    def add(path: Path) -> None:
+        try:
+            if not path.is_dir():
+                return
+            key = str(path.resolve()).lower()
+        except OSError:
+            return
+        if key not in seen:
+            seen.add(key)
+            candidates.append(path.resolve())
+
+    # 1. 显式探测 nvidia 子包（cublas / cudnn / cuda_runtime / cuda_nvrtc）
+    for mod_name in ("nvidia.cublas", "nvidia.cudnn", "nvidia.cuda_runtime", "nvidia.cuda_nvrtc"):
+        try:
+            mod = importlib.import_module(mod_name)
+        except Exception:
+            continue
+        for location in getattr(mod, "__path__", []) or []:
+            base = Path(location)
+            add(base / "bin")
+            add(base / "lib")
+
+    # 2. 扫描 site-packages/nvidia/*/bin（兜底命名空间包未命中场景）
+    site_roots: list[Path] = []
     try:
-        import torch
+        site_roots.extend(Path(p) for p in site.getsitepackages())
+    except Exception:
+        pass
+    site_roots.append(Path(sys.prefix) / "Lib" / "site-packages")
+    for root in site_roots:
+        nvidia_root = root / "nvidia"
+        if nvidia_root.is_dir():
+            for child in sorted(nvidia_root.iterdir()):
+                if child.is_dir():
+                    add(child / "bin")
+                    add(child / "lib")
+
+    # 3. 如果环境同时安装了 PyTorch，也兼容 torch/lib
+    try:
+        import torch  # type: ignore
+
+        add(Path(torch.__file__).resolve().parent / "lib")
+    except Exception:
+        pass
+
+    return candidates
+
+
+def register_cuda_dlls() -> list[Path]:
+    """Windows 下将 nvidia/*/bin 与 torch/lib 加入 DLL 搜索路径并持久化句柄。"""
+    if sys.platform != "win32":
+        return []
+    registered: list[Path] = []
+    current_parts = os.environ.get("PATH", "").split(os.pathsep)
+    current_lower = {p.lower() for p in current_parts if p}
+
+    for dll_dir in _candidate_cuda_dll_dirs():
+        key = str(dll_dir).lower()
+        if key not in current_lower:
+            os.environ["PATH"] = str(dll_dir) + os.pathsep + os.environ.get("PATH", "")
+            current_lower.add(key)
+        if key not in _REGISTERED_CUDA_DIRS:
+            try:
+                handle = os.add_dll_directory(str(dll_dir))
+                _CUDA_DLL_HANDLES.append(handle)
+            except (AttributeError, OSError):
+                pass
+            _REGISTERED_CUDA_DIRS.add(key)
+        registered.append(dll_dir)
+    return registered
+
+
+# 向后兼容旧函数名
+register_torch_cuda_dlls = register_cuda_dlls
+
+
+def _can_load_dll(names: tuple[str, ...]) -> bool:
+    """只要候选 DLL 列表中有一个能被 ctypes 加载即视为可用。"""
+    if sys.platform != "win32":
+        return True
+    for name in names:
+        try:
+            ctypes.WinDLL(name)
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def cuda_available() -> bool:
+    """检查 CTranslate2 CUDA 设备及必需的 cuBLAS/cuDNN DLL 是否都真实可用。"""
+    register_cuda_dlls()
+    try:
+        import ctranslate2
+
+        if ctranslate2.get_cuda_device_count() <= 0:
+            return False
     except Exception:
         return False
-    return bool(torch.cuda.is_available())
 
-
-def register_torch_cuda_dlls() -> None:
-    """Windows 下 CTranslate2 不会自动搜索 torch 的 CUDA 运行库目录。"""
-    if sys.platform != "win32":
-        return
-    try:
-        import torch
-    except Exception:
-        return
-    torch_lib = Path(torch.__file__).resolve().parent / "lib"
-    if not torch_lib.is_dir():
-        return
-    current = os.environ.get("PATH", "")
-    if str(torch_lib) not in current.split(os.pathsep):
-        os.environ["PATH"] = str(torch_lib) + os.pathsep + current
-    try:
-        os.add_dll_directory(str(torch_lib))
-    except (AttributeError, OSError):
-        pass
+    if sys.platform == "win32":
+        if not _can_load_dll(("cublas64_12.dll",)):
+            return False
+        if not _can_load_dll(("cudnn_ops64_9.dll", "cudnn64_9.dll", "cudnn_ops_infer64_8.dll")):
+            return False
+    return True
 
 
 def resolve_device(requested: str) -> str:
@@ -192,7 +327,19 @@ def resolve_device(requested: str) -> str:
 def resolve_compute_type(requested: str, device: str) -> str:
     if requested != "auto":
         return requested
-    return "float16" if device == "cuda" else "int8"
+    if device != "cuda":
+        return "int8"
+    # 自适应各代 NVIDIA 显卡：RTX 20+ 优先 float16，老卡（如 GTX 10 系不支持高效 float16）自动降级
+    try:
+        import ctranslate2
+
+        supported = set(ctranslate2.get_supported_compute_types("cuda"))
+        for candidate in ("float16", "int8_float32", "int8", "float32"):
+            if candidate in supported:
+                return candidate
+    except Exception:
+        pass
+    return "float16"
 
 
 def build_payload(audio: Path, records: list[dict], args: argparse.Namespace,
@@ -248,6 +395,7 @@ def main() -> int:
         print(INSTALL_HINT, file=sys.stderr)
         return 3
 
+    register_cuda_dlls()
     device = resolve_device(args.device)
     compute_type = resolve_compute_type(args.compute_type, device)
     hotwords = parse_hotwords(args.hotwords)
@@ -277,18 +425,26 @@ def main() -> int:
     except TypeError as error:
         if hotwords and "hotwords" in str(error):
             print("当前 faster-whisper 版本不支持 hotwords 参数。\n"
-                  "请升级：D:\\miniconda3\\envs\\yolov8\\python.exe -m pip install -U faster-whisper",
+                  "请升级：uv pip install --python .venv\\Scripts\\python.exe -U faster-whisper",
                   file=sys.stderr)
             return 4
         raise
 
     records: list[dict] = []
-    for index, segment in enumerate(segments, start=1):
+    for segment in segments:
         text = to_simplified(segment.text.strip(), args.simplify)
-        if not text or is_hallucination(text):
+        avg_logprob = getattr(segment, "avg_logprob", None)
+        no_speech_prob = getattr(segment, "no_speech_prob", None)
+        compression_ratio = getattr(segment, "compression_ratio", None)
+        if not text or is_hallucination(
+            text,
+            avg_logprob=avg_logprob,
+            no_speech_prob=no_speech_prob,
+            compression_ratio=compression_ratio,
+        ):
             continue
         records.append({
-            "seg_id": f"seg_{index:03d}",
+            "seg_id": f"seg_{len(records) + 1:03d}",
             "start": round(float(segment.start), 3),
             "end": round(float(segment.end), 3),
             "text": text,
@@ -301,8 +457,7 @@ def main() -> int:
     payload = build_payload(audio, records, args, device, compute_type, duration,
                             wav_sample_rate(audio), elapsed, hotwords)
 
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(args.output, payload)
 
     rtf = payload["timing"]["rtf"]
     rtf_text = f"{rtf:.2f}" if rtf is not None else "N/A"

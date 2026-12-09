@@ -16,286 +16,32 @@ import base64
 import json
 import mimetypes
 import re
+from collections import Counter
+from collections.abc import Sequence
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
+from common import load_json_safe
+from workspace_ui import configure_page, empty_state, fmt_clock, page_heading, session_summary, workspace_brand
+
 APP_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = APP_DIR / "outputs"
 AUDIO_DIRS = [APP_DIR / "data" / "raw", APP_DIR / "data" / "samples"]
 AUDIO_SUFFIXES = {".wav", ".m4a", ".mp3", ".flac", ".ogg", ".webm"}
+ASSET_NAMES = {
+    "transcript_live.json": "实时转录",
+    "transcript_final.json": "会后转录",
+    "minutes_live.json": "滚动纪要",
+    "minutes_final.json": "全量纪要",
+}
 MAX_EMBED_MB = 30.0
 
-PAGE_TEMPLATE = """<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8" />
-<style>
-  :root {
-    --bg: #ffffff; --surface: #f7f7f8; --muted: #6b7280; --text: #171717;
-    --border: rgba(23,23,23,.12); --brand: #0f9d58; --brand-soft: #e8f7ee;
-    --warn: #b45309;
-    --c0: #0f9d58; --c1: #3b82f6; --c2: #d97706; --c3: #8b5cf6;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg:#171717; --surface:#222; --muted:#a1a1aa; --text:#e5e5e5;
-            --border:rgba(229,229,229,.14); --brand:#32f08c; --brand-soft:#0b3b26; --warn:#fbbf24;
-            --c0:#32f08c; --c1:#60a5fa; --c2:#fbbf24; --c3:#a78bfa; }
-  }
-  * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--text);
-         font: 14px/1.55 -apple-system, "Segoe UI", "PingFang SC", sans-serif; }
-  .player { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 8px 0 10px;
-            border-bottom: 1px solid var(--border); }
-  audio { width: 100%; height: 38px; }
-  .meta { display:flex; gap:14px; color:var(--muted); font-size:12px; padding-top:6px; }
-  .tl-wrap { position:relative; margin:8px 0 4px; }
-  .timeline { position:relative; height:46px; background:var(--surface); border-radius:6px;
-              cursor:pointer; touch-action:none; user-select:none; }
-  .block { position:absolute; top:5px; height:24px; border-radius:4px; opacity:.82; }
-  .block:hover { opacity:1; }
-  .block.active { outline:2px solid var(--text); }
-  .playhead { position:absolute; top:0; bottom:14px; width:2px; background:var(--text);
-              left:0; pointer-events:none; }
-  .ticks { position:absolute; left:0; right:0; bottom:1px; height:13px; pointer-events:none; }
-  .tick { position:absolute; transform:translateX(-50%); font-size:11px; color:var(--muted);
-          font-family:ui-monospace, Consolas, monospace; }
-  .tick::before { content:''; position:absolute; left:50%; top:-5px; width:1px; height:4px;
-                  background:var(--border); }
-  .tip { position:absolute; bottom:calc(100% + 6px); left:0; max-width:280px; padding:6px 8px;
-         border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text);
-         font-size:12px; line-height:1.45; box-shadow:0 4px 14px rgba(0,0,0,.12); display:none;
-         pointer-events:none; z-index:20; }
-  .tip b { color:var(--brand); font-weight:600; }
-  .legend { display:flex; gap:12px; flex-wrap:wrap; color:var(--muted); font-size:11px; margin-bottom:6px; }
-  .legend i { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:4px; }
-  .tabs { display:flex; gap:8px; margin:12px 0 8px; }
-  .tab { padding:4px 12px; border-radius:999px; border:1px solid var(--border);
-         background:var(--surface); color:var(--muted); cursor:pointer; font-size:13px; }
-  .tab.active { color:var(--brand); border-color:var(--brand); background:var(--brand-soft); }
-  .list { max-height: 560px; overflow-y:auto; padding-right:4px; }
-  .row { display:flex; gap:10px; padding:7px 8px; border-radius:8px; cursor:pointer;
-         border:1px solid transparent; }
-  .row:hover { background: var(--surface); }
-  .row.active { background: var(--brand-soft); border-color: var(--brand); }
-  .time { color: var(--muted); font: 12px/1.6 ui-monospace, Consolas, monospace; min-width:74px; }
-  .spk { min-width:86px; font-size:12px; color:var(--brand); }
-  .text { flex:1; }
-  .warn { color: var(--warn); font-size:11px; margin-left:6px; }
-  .card { border:1px solid var(--border); border-radius:10px; padding:10px 12px; margin-bottom:8px;
-          background:var(--surface); }
-  .card h4 { margin:0 0 4px; font-size:13px; font-weight:600; }
-  .src { display:inline-block; margin:2px 6px 0 0; padding:1px 8px; border-radius:999px;
-         font-size:11px; color:var(--brand); border:1px solid var(--brand); cursor:pointer;
-         background:var(--bg); }
-  .empty { color:var(--muted); padding:12px 4px; }
-  .tag { font-size:11px; color:var(--muted); margin-left:8px; }
-</style>
-</head>
-<body>
-  <div class="player">
-    <audio id="au" controls preload="metadata" src="__AUDIO__"></audio>
-    <div class="meta"><span id="dur">时长 --:--</span><span id="cur">当前 00:00</span>
-      <span>点击行或拖动时间轴定位播放</span></div>
-  </div>
-  <div class="tl-wrap" id="tlwrap">
-    <div class="tip" id="tip"></div>
-    <div class="timeline" id="tl">
-      <div class="playhead" id="ph"></div>
-      <div class="ticks" id="ticks"></div>
-    </div>
-  </div>
-  <div class="legend" id="legend"></div>
-  <div class="tabs">
-    <div class="tab active" data-tab="transcript">转录</div>
-    <div class="tab" data-tab="minutes">纪要</div>
-  </div>
-  <div class="list" id="list"></div>
-<script>
-const DATA = __DATA__;
-const au = document.getElementById('au');
-const list = document.getElementById('list');
-const cur = document.getElementById('cur');
-const dur = document.getElementById('dur');
-let activeTab = 'transcript';
-let activeId = null;
-const names = DATA.names || {};
-
-function fmt(t) {
-  t = Math.max(0, Math.floor(t || 0));
-  const m = Math.floor(t / 60), s = t % 60;
-  return String(m).padStart(2,'0') + ':' + String(s).padStart(2,'0');
-}
-function speakerLabel(s) { return s ? (names[s] || s) : '未归属'; }
-function seek(t) { au.currentTime = Math.max(0, t - 0.15); au.play(); }
-const total = Math.max(...DATA.segments.map(s => s.end), 1);
-const palette = ['var(--c0)','var(--c1)','var(--c2)','var(--c3)'];
-const speakerColor = {};
-[...new Set(DATA.segments.map(s => s.speaker).filter(Boolean))].forEach((s, i) => {
-  speakerColor[s] = palette[i % palette.length];
-});
-const tl = document.getElementById('tl');
-const ph = document.getElementById('ph');
-
-const TURNS = [];
-function buildTurns() {
-  DATA.segments.forEach(seg => {
-    const last = TURNS[TURNS.length - 1];
-    if (last && last.speaker === seg.speaker && seg.start - last.end <= 0.35) {
-      last.end = Math.max(last.end, seg.end);
-      last.text = (last.text + ' ' + (seg.text || '')).trim();
-    } else {
-      TURNS.push({ start: seg.start, end: seg.end, speaker: seg.speaker, text: seg.text || '' });
-    }
-  });
-}
-
-const tip = document.getElementById('tip');
-
-function buildTimeline() {
-  buildTurns();
-  TURNS.forEach((turn, index) => {
-    const block = document.createElement('div');
-    block.className = 'block';
-    block.dataset.index = String(index);
-    block.style.left = (turn.start / total * 100) + '%';
-    block.style.width = Math.max(0.4, (turn.end - turn.start) / total * 100) + '%';
-    block.style.background = turn.speaker ? (speakerColor[turn.speaker] || 'var(--muted)') : 'var(--muted)';
-    tl.appendChild(block);
-  });
-
-  const ticks = document.getElementById('ticks');
-  for (let i = 0; i <= 4; i++) {
-    const ratio = i / 4;
-    const tick = document.createElement('span');
-    tick.className = 'tick';
-    tick.style.left = (ratio * 100) + '%';
-    tick.textContent = fmt(total * ratio);
-    ticks.appendChild(tick);
-  }
-
-  const legend = document.getElementById('legend');
-  Object.keys(speakerColor).forEach(name => {
-    const item = document.createElement('span');
-    item.innerHTML = '<i style="background:' + speakerColor[name] + '"></i>' + speakerLabel(name);
-    legend.appendChild(item);
-  });
-}
-
-tl.addEventListener('mousemove', event => {
-  const rect = tl.getBoundingClientRect();
-  if (!rect.width) return;
-  const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-  const t = ratio * total;
-  const turn = TURNS.find(item => t >= item.start && t <= item.end);
-  if (!turn) { tip.style.display = 'none'; return; }
-  const text = turn.text.length > 90 ? turn.text.slice(0, 90) + '…' : (turn.text || '（无文字）');
-  tip.innerHTML = '<b>' + speakerLabel(turn.speaker) + '</b> ' +
-                  fmt(turn.start) + '–' + fmt(turn.end) + '<br>' + text;
-  tip.style.display = 'block';
-  const x = Math.max(0, Math.min(rect.width - 290, event.clientX - rect.left));
-  tip.style.left = x + 'px';
-});
-tl.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
-
-let dragging = false;
-function seekRatio(clientX) {
-  const rect = tl.getBoundingClientRect();
-  if (!rect.width) return;
-  const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-  au.currentTime = ratio * total;
-  activeId = null;
-}
-tl.addEventListener('pointerdown', event => {
-  dragging = true;
-  try { tl.setPointerCapture(event.pointerId); } catch (error) {}
-  seekRatio(event.clientX);
-  au.play();
-});
-tl.addEventListener('pointermove', event => { if (dragging) seekRatio(event.clientX); });
-tl.addEventListener('pointerup', event => {
-  dragging = false;
-  try { tl.releasePointerCapture(event.pointerId); } catch (error) {}
-});
-tl.addEventListener('pointercancel', () => { dragging = false; });
-
-au.addEventListener('loadedmetadata', () => { dur.textContent = '时长 ' + fmt(au.duration); });
-au.addEventListener('timeupdate', () => {
-  cur.textContent = '当前 ' + fmt(au.currentTime);
-  ph.style.left = (au.currentTime / total * 100) + '%';
-  const nowIndex = TURNS.findIndex(item => au.currentTime >= item.start && au.currentTime < item.end);
-  tl.querySelectorAll('.block').forEach(block => {
-    block.classList.toggle('active', Number(block.dataset.index) === nowIndex);
-  });
-});
-
-function render() {
-  list.innerHTML = '';
-  if (activeTab === 'transcript') {
-    if (!DATA.segments.length) { list.innerHTML = '<div class="empty">没有片段</div>'; return; }
-    DATA.segments.forEach(seg => {
-      const row = document.createElement('div');
-      row.className = 'row' + (seg.id === activeId ? ' active' : '');
-      const conf = seg.low ? '<span class="warn">低置信</span>' : '';
-      const mixed = seg.mixed ? '<span class="warn">跨说话人</span>' : '';
-      row.innerHTML = '<span class="time">' + fmt(seg.start) + '–' + fmt(seg.end) + '</span>' +
-        '<span class="spk">' + speakerLabel(seg.speaker) + '</span>' +
-        '<span class="text">' + (seg.text || '') + conf + mixed + '</span>';
-      row.onclick = () => { activeId = seg.id; seek(seg.start); render(); };
-      list.appendChild(row);
-    });
-  } else {
-    if (!DATA.minutes) { list.innerHTML = '<div class="empty">没有纪要文件</div>'; return; }
-    const groups = [
-      ['决定', DATA.minutes.decisions || [], 'text'],
-      ['待办', DATA.minutes.action_items || [], 'task'],
-      ['待确认', DATA.minutes.open_questions || [], 'text']
-    ];
-    let any = false;
-    groups.forEach(([title, items, key]) => {
-      if (!items.length) return;
-      any = true;
-      const head = document.createElement('div');
-      head.className = 'tag'; head.textContent = title;
-      list.appendChild(head);
-      items.forEach(item => {
-        const card = document.createElement('div');
-        card.className = 'card';
-        let extra = '';
-        if (item.owner) extra += ' · ' + speakerLabel(item.owner);
-        if (item.due) extra += ' · ' + item.due;
-        card.innerHTML = '<h4>' + (item[key] || '') + '<span class="tag">' + extra + '</span></h4>';
-        (item.source_ids || []).forEach(id => {
-          const chip = document.createElement('span');
-          chip.className = 'src'; chip.textContent = id;
-          chip.onclick = () => {
-            const seg = DATA.segments.find(s => s.id === id);
-            if (seg) { activeId = id; seek(seg.start); }
-          };
-          card.appendChild(chip);
-        });
-        list.appendChild(card);
-      });
-    });
-    if (!any) list.innerHTML = '<div class="empty">纪要是空的</div>';
-  }
-}
-document.querySelectorAll('.tab').forEach(tab => {
-  tab.onclick = () => {
-    activeTab = tab.dataset.tab;
-    document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t === tab));
-    render();
-  };
-});
-render();
-buildTimeline();
-</script>
-</body>
-</html>
-"""
+PAGE_TEMPLATE = Path(__file__).with_name("replay_player.html").read_text(encoding="utf-8")
 
 
 def scan_json(folder: Path) -> list[Path]:
@@ -304,31 +50,54 @@ def scan_json(folder: Path) -> list[Path]:
     return sorted(folder.rglob("*.json"))
 
 
-def discover_transcripts() -> list[Path]:
-    found = []
-    for path in scan_json(OUTPUT_DIR):
+def _json_dir_signature(folder: Path) -> tuple[tuple[str, int, int], ...]:
+    if not folder.is_dir():
+        return ()
+    entries: list[tuple[str, int, int]] = []
+    for path in sorted(folder.rglob("*.json")):
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            st_info = path.stat()
+            entries.append((str(path), st_info.st_mtime_ns, st_info.st_size))
+        except OSError:
             continue
+    return tuple(entries)
+
+
+@st.cache_data(show_spinner=False)
+def _cached_discover_transcripts(
+    signature: tuple[tuple[str, int, int], ...],
+) -> list[tuple[str, int, bool]]:
+    found: list[tuple[str, int, bool]] = []
+    for path_str, _mtime, _size in signature:
+        data = load_json_safe(path_str)
         if isinstance(data, dict) and isinstance(data.get("segments"), list) and data["segments"]:
-            found.append(path)
+            segments = data["segments"]
+            has_speaker = any(seg.get("speaker") for seg in segments if isinstance(seg, dict))
+            found.append((path_str, len(segments), has_speaker))
     return found
+
+
+@st.cache_data(show_spinner=False)
+def _cached_discover_minutes(signature: tuple[tuple[str, int, int], ...]) -> list[str]:
+    found: list[str] = []
+    for path_str, _mtime, _size in signature:
+        data = load_json_safe(path_str)
+        if isinstance(data, dict) and any(key in data for key in ("decisions", "action_items", "open_questions")):
+            found.append(path_str)
+    return found
+
+
+def discover_transcripts() -> list[Path]:
+    sig = _json_dir_signature(OUTPUT_DIR)
+    return [Path(p) for p, _cnt, _has_spk in _cached_discover_transcripts(sig)]
 
 
 def discover_minutes() -> list[Path]:
-    found = []
-    for path in scan_json(OUTPUT_DIR):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if isinstance(data, dict) and any(key in data for key in ("decisions", "action_items", "open_questions")):
-            found.append(path)
-    return found
+    sig = _json_dir_signature(OUTPUT_DIR)
+    return [Path(p) for p in _cached_discover_minutes(sig)]
 
 
-MINUTES_CANDIDATES = ("minutes_live.json", "minutes.json", "minutes_final.json", "minutes_llm.json")
+MINUTES_CANDIDATES = ("minutes_final.json", "minutes_llm.json", "minutes_live.json", "minutes.json")
 
 
 def auto_minutes_for(transcript_path: Path | None) -> str | None:
@@ -345,8 +114,8 @@ def auto_minutes_for(transcript_path: Path | None) -> str | None:
     return None
 
 
-def auto_audio_for(data: dict | None) -> Path | None:
-    """转录里记录的音频；优先用压缩过的回放版，长会议才跳得动。"""
+def auto_audio_for(data: dict | None, local_files: Sequence[Path] = ()) -> Path | None:
+    """Resolve recorded filenames after moving the project, when the match is unique."""
     if not data:
         return None
     audio_meta = data.get("audio") or {}
@@ -354,6 +123,9 @@ def auto_audio_for(data: dict | None) -> Path | None:
         candidate = Path(audio_meta.get(key) or "")
         if candidate.is_file():
             return candidate
+        matches = [path for path in local_files if path.name.casefold() == candidate.name.casefold()]
+        if len(matches) == 1:
+            return matches[0]
     return None
 
 
@@ -379,13 +151,20 @@ def discover_audio() -> list[Path]:
     return sorted(found, key=mtime, reverse=True)
 
 
-def data_url(path: Path) -> tuple[str | None, float]:
-    size_mb = path.stat().st_size / 1024 / 1024
+@st.cache_data(show_spinner=False, max_entries=8)
+def _cached_data_url(path_str: str, mtime_ns: int, size_bytes: int) -> tuple[str | None, float]:
+    path = Path(path_str)
+    size_mb = size_bytes / 1024 / 1024
     if size_mb > MAX_EMBED_MB:
         return None, size_mb
     mime = mimetypes.guess_type(path.name)[0] or "audio/wav"
     payload = base64.b64encode(path.read_bytes()).decode("ascii")
     return f"data:{mime};base64,{payload}", size_mb
+
+
+def data_url(path: Path) -> tuple[str | None, float]:
+    st_info = path.stat()
+    return _cached_data_url(str(path), st_info.st_mtime_ns, st_info.st_size)
 
 
 def bytes_data_url(raw: bytes, name: str) -> str:
@@ -408,15 +187,18 @@ def transcript_payload(data: dict, names: dict[str, str]) -> dict:
     return {"segments": segments, "names": names}
 
 
-def render(data: dict, audio_src: str, minutes: dict | None, names: dict[str, str]) -> None:
+def render(
+    data: dict, audio_src: str | None, minutes: dict | None, names: dict[str, str], audio_note: str = "",
+) -> None:
     payload = transcript_payload(data, names)
     payload["minutes"] = minutes
-    html = PAGE_TEMPLATE.replace("__AUDIO__", audio_src)
+    payload["audio_note"] = audio_note
+    html = PAGE_TEMPLATE.replace("__AUDIO__", audio_src or "")
     html = html.replace("__DATA__", json.dumps(payload, ensure_ascii=False).replace("</", "<\\/"))
     if hasattr(st, "iframe"):
-        st.iframe(html, height=760)
+        st.iframe(html, height=622, alt="会议录音与转录")
     else:  # 兼容旧版 Streamlit
-        components.html(html, height=760, scrolling=True)
+        components.html(html, height=622, scrolling=True)
 
 SECTION_LABELS = {"decisions": "决定", "action_items": "待办", "open_questions": "待确认"}
 SECTION_FIELDS = {
@@ -657,203 +439,263 @@ def validate_payload(payload: dict) -> list[str]:
     return issues
 
 
-def render_page() -> None:
-    """页面主体。单独运行本文件时由 main() 调用，合并入口时由 home.py 调用。"""
-    st.title("会议纪要助手 · 回听台")
+def asset_label(value: str | None, empty: str) -> str:
+    if value is None:
+        return empty
+    path = Path(value)
+    label = ASSET_NAMES.get(path.name, path.name)
+    if path.is_absolute() or path.suffix in AUDIO_SUFFIXES:
+        return label
+    parent = path.parts[:-1]
+    if parent[:2] == ("outputs", "live"):
+        parent = parent[2:]
+    elif parent[:1] == ("outputs",):
+        parent = parent[1:]
+    return f"{label} · {'/'.join(parent)}" if parent else label
 
-    transcripts = discover_transcripts()
-    minutes_files = discover_minutes()
+
+def render_page() -> None:
+    """Render the replay workspace with the same entry points as the live page."""
+    output_sig = _json_dir_signature(OUTPUT_DIR)
+    transcript_entries = _cached_discover_transcripts(output_sig)
+    transcripts = [Path(path) for path, _, _ in transcript_entries]
+    minutes_files = [Path(path) for path in _cached_discover_minutes(output_sig)]
     audio_files = discover_audio()
 
     with st.sidebar:
-        st.header("数据")
+        st.subheader("回听素材")
         options = [p.relative_to(APP_DIR).as_posix() for p in transcripts]
-        default_choice = 0
-        if options:
-            scores = []
-            for path in transcripts:
-                try:
-                    item = json.loads(path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    scores.append(0)
-                    continue
-                segments = item.get("segments", [])
-                has_speaker = any(seg.get("speaker") for seg in segments)
-                scores.append(len(segments) + (1000 if has_speaker else 0))
-            default_choice = max(range(len(options)), key=lambda i: scores[i])
         choice = None
         if options:
-            # 新会话出现或旧文件被删时，避免 session_state 里存着已不存在的选项
+            scores = [count + (1000 if has_speaker else 0) for _, count, has_speaker in transcript_entries]
+            default_choice = max(range(len(options)), key=scores.__getitem__)
             if st.session_state.get("transcript_choice") not in options:
                 st.session_state.pop("transcript_choice", None)
-            choice = st.selectbox("转录文件", options, index=default_choice,
-                                  key="transcript_choice", on_change=reset_dependent_choices)
-        uploaded_transcript = st.file_uploader("或上传 transcript.json", type=["json"])
+            choice = st.selectbox(
+                "转录文件", options, index=default_choice, key="transcript_choice",
+                format_func=lambda path: asset_label(path, ""), on_change=reset_dependent_choices,
+            )
+
+        with st.expander("上传转录或音频", expanded=not options):
+            uploaded_transcript = st.file_uploader(
+                "转录 JSON", type=["json"], on_change=reset_dependent_choices,
+            )
+            uploaded_audio = st.file_uploader("会议音频", type=[suffix[1:] for suffix in sorted(AUDIO_SUFFIXES)])
 
         transcript_path = None
         data = None
         transcript_cache_key = "uploaded"
+        upload_error = None
         if uploaded_transcript is not None:
-            data = json.loads(uploaded_transcript.getvalue().decode("utf-8"))
-            transcript_cache_key = f"uploaded::{uploaded_transcript.name}"
-            st.caption("使用上传的转录")
+            raw = uploaded_transcript.getvalue()
+            try:
+                data = json.loads(raw.decode("utf-8-sig"))
+                if not isinstance(data, dict) or not isinstance(data.get("segments"), list) or not all(
+                    isinstance(segment, dict) for segment in data["segments"]
+                ):
+                    raise ValueError
+            except (ValueError, UnicodeError):
+                data = None
+                upload_error = "无法读取这份转录。请上传包含 segments 列表的转录 JSON。"
+            else:
+                transcript_cache_key = f"uploaded::{uploaded_transcript.name}::{sha256(raw).hexdigest()}"
+                st.caption(f"当前使用上传的转录 · {uploaded_transcript.name}")
         elif choice:
             transcript_path = APP_DIR / choice
             transcript_cache_key = choice
-            data = json.loads(transcript_path.read_text(encoding="utf-8"))
+            data = load_json_safe(transcript_path)
 
-        st.header("音频")
-        st.caption("默认跟随转录自动切换，需要对比别的音频时再手动改。")
-        auto_audio = auto_audio_for(data)
-        audio_paths: list[Path] = []
-        if auto_audio is not None:
-            audio_paths.append(auto_audio)
-        audio_paths.extend(p for p in audio_files if p not in audio_paths)
-        labels = [str(p) for p in audio_paths]
+        auto_audio = auto_audio_for(data, audio_files)
+        audio_options = [None, *(str(path) for path in audio_files)]
+        if auto_audio is not None and str(auto_audio) not in audio_options:
+            audio_options.append(str(auto_audio))
+        if "audio_choice" not in st.session_state or st.session_state["audio_choice"] not in audio_options:
+            st.session_state["audio_choice"] = str(auto_audio) if auto_audio else None
+        audio_name_counts = Counter(Path(path).name.casefold() for path in audio_options if path is not None)
+        audio_choice = st.selectbox(
+            "录音文件", audio_options, key="audio_choice",
+            format_func=lambda path: (
+                path if path is not None and audio_name_counts[Path(path).name.casefold()] > 1
+                else asset_label(path, "未关联录音")
+            ),
+            help="换转录时会重新匹配录音。找不到匹配项时，可手动选择或上传音频。",
+        )
+        if uploaded_audio is not None:
+            st.caption(f"当前使用上传的音频 · {uploaded_audio.name}")
 
-        audio_choice = None
-        if labels:
-            if st.session_state.get("audio_choice") not in labels:
-                st.session_state["audio_choice"] = str(auto_audio) if auto_audio else labels[0]
-            audio_choice = st.selectbox("音频文件", labels, key="audio_choice")
-        uploaded_audio = st.file_uploader("或上传音频", type=["wav", "m4a", "mp3", "flac", "ogg"])
-
-        st.header("纪要")
-        st.caption("默认跟随转录取同目录的纪要，也可以切到别的或关掉。")
-        minutes_labels = [p.relative_to(APP_DIR).as_posix() for p in minutes_files]
-        minutes_options = ["（不显示）"] + minutes_labels
+        minutes_options = [None, *(path.relative_to(APP_DIR).as_posix() for path in minutes_files)]
         auto_minutes = auto_minutes_for(transcript_path)
-        if st.session_state.get("minutes_choice") not in minutes_options:
-            st.session_state["minutes_choice"] = (
-                auto_minutes if auto_minutes in minutes_options else "（不显示）")
-        minutes_choice = st.selectbox("纪要文件（可空）", minutes_options, key="minutes_choice")
+        if "minutes_choice" not in st.session_state or st.session_state["minutes_choice"] not in minutes_options:
+            st.session_state["minutes_choice"] = auto_minutes if auto_minutes in minutes_options else None
+        minutes_choice = st.selectbox(
+            "纪要文件", minutes_options, key="minutes_choice",
+            format_func=lambda path: asset_label(path, "不显示纪要"),
+        )
 
-        st.header("说话人改名")
         names: dict[str, str] = {}
         if data:
             speakers = sorted({item.get("speaker") for item in data.get("segments", []) if item.get("speaker")})
-            for speaker in speakers:
-                names[speaker] = st.text_input(speaker, value=speaker, key=f"name_{speaker}")
+            if speakers:
+                with st.expander("说话人名称"):
+                    for speaker in speakers:
+                        names[speaker] = st.text_input(
+                            speaker, value=speaker, key=f"name::{transcript_cache_key}::{speaker}"
+                        )
 
+    with st.container(key="replay_heading"):
+        title, action = st.columns([4, 1], vertical_alignment="center")
+        with title:
+            page_heading("回听台", "定位录音原文、核对纪要与来源。")
+        if data:
+            action.html("<a class='meeting-jump' href='#replay-edits'>校订与导出</a>")
+
+    if upload_error:
+        st.error(upload_error)
+        return
     if not data:
-        st.info("outputs/ 下还没有转录文件。先运行 transcribe.py，或用侧边栏上传 transcript.json。")
-        st.stop()
+        empty_state("选择一份会议转录", "从左侧选择已有转录，或上传转录 JSON 开始回听。")
+        return
 
     audio_src = None
+    audio_note = ""
+    standalone_size = None
     if uploaded_audio is not None:
-        audio_src = bytes_data_url(uploaded_audio.getvalue(), uploaded_audio.name)
+        raw_audio = uploaded_audio.getvalue()
+        uploaded_size = len(raw_audio) / 1024 / 1024
+        if uploaded_size <= MAX_EMBED_MB:
+            audio_src = bytes_data_url(raw_audio, uploaded_audio.name)
+        else:
+            standalone_size = uploaded_size
     elif audio_choice:
-        audio_src, size_mb = data_url(Path(audio_choice))
-        if audio_src is None:
-            st.warning(f"音频 {size_mb:.1f} MB，超过 {MAX_EMBED_MB:.0f} MB 上限，界面内无法直接播放。"
-                       "建议先截取 1–2 分钟片段。")
-            st.audio(Path(audio_choice).read_bytes())
+        try:
+            audio_src, size_mb = data_url(Path(audio_choice))
+        except OSError:
+            audio_note = "选中的音频已无法读取。请重新选择或上传音频。"
+        else:
+            if audio_src is None:
+                standalone_size = size_mb
+    else:
+        audio_note = "请在左侧选择或上传音频，即可按片段定位播放。"
 
-    minutes = None
-    if minutes_choice and minutes_choice != "（不显示）":
-        minutes = json.loads((APP_DIR / minutes_choice).read_text(encoding="utf-8"))
-
+    if standalone_size is not None:
+        audio_note = f"音频 {standalone_size:.1f} MB，已在上方提供单独的播放器。"
+    minutes = load_json_safe(APP_DIR / minutes_choice) if minutes_choice else None
     segments = data.get("segments", [])
-    duration = max((float(item.get("end", 0)) for item in segments), default=0.0)
-    speakers = {item.get("speaker") for item in segments if item.get("speaker")}
+    audio_meta = data.get("audio") or {}
+    duration = audio_meta.get("duration_s") or max((float(item.get("end") or 0) for item in segments), default=0)
+    timing = data.get("timing") or {}
+    rtf = timing.get("rtf") if timing.get("rtf") is not None else timing.get("mean_rtf")
+    audio_id = audio_meta.get("audio_id") or "audio"
+    source_name = uploaded_transcript.name if uploaded_transcript is not None else transcript_path.stem
+    session_summary(
+        "回听会话", str(audio_meta.get("audio_id") or source_name),
+        "已关联录音" if audio_src or standalone_size is not None else "未关联录音",
+        "ready" if audio_src or standalone_size is not None else "neutral",
+        [
+            ("录音时长", fmt_clock(float(duration))),
+            ("转录片段", str(len(segments))),
+            ("说话人", str(len(names)) if names else "未标注"),
+            ("识别 RTF", f"{rtf:.3f}" if isinstance(rtf, (int, float)) else "—"),
+        ],
+    )
 
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric("片段", len(segments))
-    col2.metric("时长", f"{duration:.1f} s")
-    col3.metric("说话人", len(speakers) if speakers else "未标注")
-    rtf = ((data.get("timing") or {}).get("rtf"))
-    col4.metric("RTF", f"{rtf:.3f}" if isinstance(rtf, (int, float)) else "—")
-
-    # 播放器与时间线是这个页面的主体，先用占位容器钉在上面，
-    # 校订逻辑算完再回填，避免用户要翻过一大张表才能看到时间线。
     player_slot = st.container()
 
-    audio_id = (data.get("audio") or {}).get("audio_id") or "audio"
-    edited_minutes = minutes
-    if minutes:
-        with st.expander("纪要校订与导出", expanded=False):
-            st.caption("直接改表格；负责人只填 SPEAKER_xx 或 待确认，改动逐条记入修订日志。")
-            edited_minutes, revisions = edit_minutes(minutes, minutes_choice, audio_id)
+    with st.container(key="replay_edits"):
+        st.html("<h2 id='replay-edits' class='meeting-edit-title'>校订与导出</h2>")
+        edited_minutes = minutes
+        if minutes:
+            with st.expander("纪要校订", expanded=False):
+                st.caption("直接编辑表格。负责人可填 SPEAKER_xx 或「待确认」。")
+                edited_minutes, revisions = edit_minutes(minutes, minutes_choice, audio_id)
 
-            issues = validate_payload(edited_minutes)
-            for issue in issues[:5]:
-                st.warning(issue)
-            if len(issues) > 5:
-                st.caption(f"另有 {len(issues) - 5} 条问题")
+                issues = validate_payload(edited_minutes)
+                for issue in issues[:5]:
+                    st.warning(issue)
+                if len(issues) > 5:
+                    st.caption(f"另有 {len(issues) - 5} 条问题")
+
+                bar = st.columns([2, 2, 2, 1])
+                bar[0].download_button(
+                    "下载纪要 JSON",
+                    data=json.dumps(edited_minutes, ensure_ascii=False, indent=2).encode("utf-8"),
+                    file_name="minutes_revised.json",
+                    mime="application/json",
+                    on_click="ignore",
+                    use_container_width=True,
+                    key=f"dl_minutes::{minutes_choice}",
+                )
+                bar[1].caption(f"修订记录：{len(revisions)} 条")
+                if revisions:
+                    bar[2].download_button(
+                        "下载修订 CSV",
+                        pd.DataFrame(revisions).to_csv(index=False).encode("utf-8-sig"),
+                        file_name="revisions.csv",
+                        mime="text/csv",
+                        on_click="ignore",
+                        use_container_width=True,
+                        key=f"dl_revisions::{minutes_choice}",
+                    )
+                    if bar[3].button("清空记录", key=f"clear::{minutes_choice}",
+                                     use_container_width=True):
+                        st.session_state[f"revisions::{minutes_choice}"] = []
+                        st.rerun()
+                    with st.expander(f"查看修订明细（{len(revisions)} 条）"):
+                        st.dataframe(pd.DataFrame(revisions), hide_index=True, height=200)
+
+        corrected_data = data
+        with st.expander("转录校订", expanded=False):
+            st.caption("直接编辑文字与说话人，改动会写入修订记录。")
+            corrected_data, transcript_revisions = edit_transcript(data, transcript_cache_key, audio_id)
 
             bar = st.columns([2, 2, 2, 1])
             bar[0].download_button(
-                "导出修订后的 minutes.json",
-                data=json.dumps(edited_minutes, ensure_ascii=False, indent=2).encode("utf-8"),
-                file_name="minutes_revised.json",
+                "下载转录 JSON",
+                data=json.dumps(corrected_data, ensure_ascii=False, indent=2).encode("utf-8"),
+                file_name="transcript_corrected.json",
                 mime="application/json",
+                on_click="ignore",
                 use_container_width=True,
-                key=f"dl_minutes::{minutes_choice}",
+                key=f"dl_transcript::{transcript_cache_key}",
             )
-            bar[1].caption(f"修订记录：{len(revisions)} 条")
-            if revisions:
+            bar[1].caption(f"修订记录：{len(transcript_revisions)} 条")
+            if transcript_revisions:
                 bar[2].download_button(
-                    "导出修订记录 CSV",
-                    pd.DataFrame(revisions).to_csv(index=False).encode("utf-8-sig"),
-                    file_name="revisions.csv",
+                    "下载修订 CSV",
+                    pd.DataFrame(transcript_revisions).to_csv(index=False).encode("utf-8-sig"),
+                    file_name="transcript_revisions.csv",
                     mime="text/csv",
+                    on_click="ignore",
                     use_container_width=True,
-                    key=f"dl_revisions::{minutes_choice}",
+                    key=f"dl_trev::{transcript_cache_key}",
                 )
-                if bar[3].button("清空", key=f"clear::{minutes_choice}",
+                if bar[3].button("清空记录", key=f"clear_t::{transcript_cache_key}",
                                  use_container_width=True):
-                    st.session_state[f"revisions::{minutes_choice}"] = []
+                    st.session_state[f"tlog::{transcript_cache_key}"] = []
                     st.rerun()
-                with st.expander(f"查看修订明细（{len(revisions)} 条）"):
-                    st.dataframe(pd.DataFrame(revisions), hide_index=True, height=200)
+                with st.expander(f"查看修订明细（{len(transcript_revisions)} 条）"):
+                    st.dataframe(pd.DataFrame(transcript_revisions), hide_index=True, height=200)
 
-    corrected_data = data
-    with st.expander("转录校订与导出", expanded=False):
-        st.caption("可直接改文字与说话人；时间与来源不变，修订逐条记录。表格内部滚动，不会把页面撑长。")
-        corrected_data, transcript_revisions = edit_transcript(data, transcript_cache_key, audio_id)
-
-        bar = st.columns([2, 2, 2, 1])
-        bar[0].download_button(
-            "导出校订后的 transcript.json",
-            data=json.dumps(corrected_data, ensure_ascii=False, indent=2).encode("utf-8"),
-            file_name="transcript_corrected.json",
-            mime="application/json",
-            use_container_width=True,
-            key=f"dl_transcript::{transcript_cache_key}",
-        )
-        bar[1].caption(f"修订记录：{len(transcript_revisions)} 条")
-        if transcript_revisions:
-            bar[2].download_button(
-                "导出转录修订 CSV",
-                pd.DataFrame(transcript_revisions).to_csv(index=False).encode("utf-8-sig"),
-                file_name="transcript_revisions.csv",
-                mime="text/csv",
-                use_container_width=True,
-                key=f"dl_trev::{transcript_cache_key}",
-            )
-            if bar[3].button("清空", key=f"clear_t::{transcript_cache_key}",
-                             use_container_width=True):
-                st.session_state[f"tlog::{transcript_cache_key}"] = []
-                st.rerun()
-            with st.expander(f"查看修订明细（{len(transcript_revisions)} 条）"):
-                st.dataframe(pd.DataFrame(transcript_revisions), hide_index=True, height=200)
+        with st.expander("导出说话人映射"):
+            st.caption("改名后的映射可导出，供纪要中的负责人字段复用。")
+            mapping = {"audio_id": (data.get("audio") or {}).get("audio_id"), "names": names}
+            st.download_button("导出 speaker_names.json",
+                               data=json.dumps(mapping, ensure_ascii=False, indent=2).encode("utf-8"),
+                               file_name="speaker_names.json", mime="application/json", on_click="ignore")
 
     with player_slot:
-        if audio_src:
-            render(corrected_data, audio_src, edited_minutes, names)
-        else:
-            st.info("选择或上传音频后即可回听。")
-
-    with st.expander("导出说话人映射"):
-        st.caption("改名后的映射可导出，供纪要中的负责人字段复用。")
-        mapping = {"audio_id": (data.get("audio") or {}).get("audio_id"), "names": names}
-        st.download_button("导出 speaker_names.json",
-                           data=json.dumps(mapping, ensure_ascii=False, indent=2).encode("utf-8"),
-                           file_name="speaker_names.json", mime="application/json")
+        if standalone_size is not None:
+            if uploaded_audio is not None:
+                st.audio(raw_audio, format=mimetypes.guess_type(uploaded_audio.name)[0] or "audio/wav")
+            elif audio_choice:
+                st.audio(str(Path(audio_choice)))
+        render(corrected_data, audio_src, edited_minutes, names, audio_note)
 
 
 def main() -> None:
-    st.set_page_config(page_title="会议纪要助手 · 回听台", layout="wide")
+    configure_page("会议纪要助手 · 回听台")
+    with st.sidebar:
+        workspace_brand()
     render_page()
 
 

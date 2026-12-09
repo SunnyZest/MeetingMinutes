@@ -1,0 +1,31 @@
+[theme]
+showWidgetBorder = true
+showSidebarBorder = false
+baseRadius = "0.75rem"
+buttonRadius = "full"
+baseFontSize = 15
+
+[theme.light]
+primaryColor = "#0071E3"
+backgroundColor = "#F5F5F7"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#1D1D1F"
+borderColor = "#DADADD"
+
+[theme.light.sidebar]
+backgroundColor = "#F5F5F7"
+secondaryBackgroundColor = "#EBEBED"
+
+[theme.dark]
+primaryColor = "#2997FF"
+backgroundColor = "#101012"
+secondaryBackgroundColor = "#1D1D20"
+textColor = "#F5F5F7"
+borderColor = "#3A3A3D"
+
+[theme.dark.sidebar]
+backgroundColor = "#101012"
+secondaryBackgroundColor = "#242426"
+
+[client]
+toolbarMode = "viewer"

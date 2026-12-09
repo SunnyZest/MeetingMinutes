@@ -1,0 +1,507 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f5f5f7, #101012);
+    --panel: light-dark(#fff, #1d1d20);
+    --surface: light-dark(#f5f5f7, #27272a);
+    --text: light-dark(#1d1d1f, #f5f5f7);
+    --muted: light-dark(#6e6e73, #a1a1a6);
+    --border: light-dark(#e5e5e8, #323235);
+    --rule: light-dark(#efeff1, #2c2c2f);
+    --accent: light-dark(#0066cc, #2997ff);
+    --accent-soft: light-dark(#eff6ff, #192a3b);
+    --warn: light-dark(#8b591a, #e6b46f);
+    --c0: light-dark(#6f8db8, #82a8dd);
+    --c1: light-dark(#7da79c, #84b8a9);
+    --c2: light-dark(#b6a07b, #d0b68a);
+    --c3: light-dark(#a293b6, #b4a0d0);
+    --c4: light-dark(#b48e9b, #d3a0b2);
+    --mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    height: 100dvh; margin: 0; padding: 1px;
+    display: flex; flex-direction: column; gap: 14px;
+    color: var(--text); background: var(--bg);
+    font: 14px/1.7 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  }
+  button, input, select { font: inherit; color: inherit; }
+  :is(button, input, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .panel { border-radius: 20px; background: var(--panel); }
+  .player { padding: 20px 24px; }
+  .player-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  h2 { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.4; }
+  .clock { color: var(--muted); font: 12px var(--mono); white-space: nowrap; }
+  .transport { display: flex; align-items: center; gap: 10px; margin: 10px 0; }
+  audio { display: block; flex: 1 1 0; min-width: 0; height: 37px; }
+  select, .search {
+    border: 1px solid var(--border); border-radius: 7px; background: var(--panel); min-height: 34px; padding: 4px 8px;
+  }
+  .timeline { position: relative; padding-bottom: 18px; }
+  .track { position: relative; height: 32px; border-radius: 7px; background: var(--surface); overflow: hidden; }
+  .block { position: absolute; top: 6px; height: 20px; border-radius: 4px; opacity: .72; }
+  .block.active { opacity: 1; }
+  .playhead {
+    position: absolute; z-index: 1; top: 0; bottom: 0; left: 0;
+    width: 2px; background: var(--text); transform: translateX(-1px);
+  }
+  .seek {
+    appearance: none; position: absolute; z-index: 2; inset: 0 0 18px; margin: 0;
+    width: 100%; height: 32px; border: 0; border-radius: 7px; background: transparent; cursor: pointer;
+  }
+  .seek::-webkit-slider-thumb { appearance: none; width: 2px; height: 32px; }
+  .seek::-moz-range-thumb { width: 2px; height: 32px; border: 0; background: transparent; }
+  .ticks { position: absolute; inset: auto 0 0; height: 15px; }
+  .tick {
+    position: absolute; transform: translateX(-50%); color: var(--muted); white-space: nowrap; font: 11px var(--mono);
+  }
+  .tick:first-child { transform: none; }
+  .tick:last-child { transform: translateX(-100%); }
+  .tip {
+    position: absolute; z-index: 4; bottom: calc(100% + 4px); left: 0;
+    max-width: min(280px, 100%); padding: 7px 10px;
+    border: 1px solid var(--border); border-radius: 8px; background: var(--panel);
+    color: var(--text); font-size: 12px; overflow-wrap: anywhere;
+    box-shadow: 0 6px 18px rgb(24 36 58 / 12%); pointer-events: none;
+  }
+  .tip b { color: var(--accent); }
+  .legend { display: flex; gap: 6px 14px; flex-wrap: wrap; max-height: 3.4em; overflow: auto; color: var(--muted); font-size: 11px; }
+  .legend:empty { display: none; }
+  .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; }
+  .message { margin: 7px 0 0; color: var(--muted); font-size: 13px; }
+  .reading { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+  .reading-head {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px;
+    padding: 16px 24px 14px;
+  }
+  .tabs { display: flex; gap: 3px; padding: 3px; border-radius: 8px; background: var(--surface); }
+  .tab {
+    padding: 5px 13px; border: 1px solid transparent; border-radius: 6px;
+    background: transparent; color: var(--muted); font-weight: 500; cursor: pointer;
+  }
+  .tab[aria-selected="true"] { color: var(--accent); border-color: transparent; background: var(--panel); }
+  .tools { display: flex; align-items: center; gap: 9px 12px; min-width: 0; }
+  .follow { display: flex; align-items: center; gap: 4px; white-space: nowrap; color: var(--muted); font-size: 12px; cursor: pointer; }
+  .follow input { accent-color: var(--accent); }
+  .search { width: min(17vw, 205px); min-width: 132px; }
+  .result { padding: 9px 19px 0; color: var(--muted); font-size: 12px; }
+  .list { min-height: 0; flex: 1 1 auto; overflow: auto; padding: 6px 10px 12px; scrollbar-color: var(--border) transparent; }
+  .row {
+    display: grid; grid-template-columns: max-content minmax(5rem, 8rem) minmax(0, 1fr); gap: 13px;
+    align-items: baseline; width: 100%; text-align: left; background: transparent;
+    border: 0; border-bottom: 1px solid var(--rule); padding: 15px 16px; line-height: 1.8;
+  }
+  button.row { cursor: pointer; }
+  button.row:hover { background: var(--surface); }
+  button.row:focus-visible { outline-offset: -3px; }
+  .row.active { background: var(--accent-soft); border-color: transparent; border-radius: 12px; }
+  .time { color: var(--muted); font: 12px var(--mono); }
+  .spk { color: var(--muted); font-size: 12px; font-weight: 700; overflow-wrap: anywhere; }
+  .text { overflow-wrap: anywhere; white-space: pre-wrap; }
+  .warn { margin-left: 6px; color: var(--warn); font-size: 11px; white-space: nowrap; }
+  .group { padding: 3px 18px 8px; }
+  .group h3 { margin: 6px 0 8px; font-size: 13px; }
+  .card { border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; margin-bottom: 7px; }
+  .card h4 { margin: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+  .meta { display: block; margin: 3px 0; color: var(--muted); font-size: 12px; }
+  .src { display: inline-block; margin: 5px 6px 0 0; padding: 2px 7px; border: 1px solid var(--border); border-radius: 5px; color: var(--muted); background: var(--surface); font: 11px var(--mono); }
+  button.src { cursor: pointer; color: var(--accent); }
+  button.src:hover { background: var(--accent-soft); }
+  .empty { padding: 25px 18px; color: var(--muted); text-align: center; }
+  @media (max-width: 560px) {
+    body { gap: 10px; }
+    .player { padding: 18px; }
+    .reading-head { padding: 16px; }
+    .tools { flex: 1 1 auto; justify-content: space-between; }
+    .search { flex: 1; width: 0; }
+    .row { grid-template-columns: max-content minmax(0, 1fr); gap: 3px 10px; padding-inline: 6px; }
+    .text { grid-column: 1 / -1; }
+    .group { padding-inline: 11px; }
+    .result { padding-left: 12px; }
+  }
+  @media (max-width: 360px) {
+    .tools { flex-basis: 100%; }
+  }
+</style>
+</head>
+<body>
+  <section class="panel player" aria-labelledby="player-title">
+    <div class="player-head">
+      <h2 id="player-title">录音回放</h2>
+      <span class="clock" id="clock" hidden>00:00 / --:--</span>
+    </div>
+    <p class="message" id="audio-message" hidden></p>
+    <div id="playback" hidden>
+      <div class="transport">
+        <audio id="au" controls preload="metadata" src="__AUDIO__" aria-label="会议录音"></audio>
+        <select id="speed" aria-label="播放速度">
+          <option value="0.75">0.75×</option>
+          <option value="1" selected>1×</option>
+          <option value="1.25">1.25×</option>
+          <option value="1.5">1.5×</option>
+          <option value="2">2×</option>
+        </select>
+      </div>
+      <div class="timeline" id="timeline">
+        <div class="tip" id="tip" hidden></div>
+        <div class="track" id="track" aria-hidden="true"><div class="playhead" id="playhead"></div></div>
+        <input class="seek" id="seek" type="range" min="0" max="1" value="0" step="0.1" aria-label="回放时间轴">
+        <div class="ticks" id="ticks" aria-hidden="true"></div>
+      </div>
+      <div class="legend" id="legend"></div>
+    </div>
+  </section>
+  <section class="panel reading" aria-label="回听内容">
+    <div class="reading-head">
+      <div class="tabs" role="tablist" aria-label="回听视图">
+        <button class="tab" id="tab-transcript" type="button" role="tab" aria-controls="list" aria-selected="true" data-tab="transcript">转录</button>
+        <button class="tab" id="tab-minutes" type="button" role="tab" aria-controls="list" aria-selected="false" data-tab="minutes" tabindex="-1">纪要</button>
+      </div>
+      <div class="tools" id="tools">
+        <input class="search" id="search" type="search" placeholder="搜索转录" aria-label="搜索文字或说话人">
+        <label class="follow" id="follow-label" hidden><input type="checkbox" id="follow" checked>跟随播放</label>
+      </div>
+    </div>
+    <div class="result" id="result" aria-live="polite" hidden></div>
+    <div class="list" id="list" role="tabpanel" aria-labelledby="tab-transcript" tabindex="0"></div>
+  </section>
+<script>
+// Streamlit gives its iframe a separate color scheme. Keep the player aligned
+// with the live app theme, including menu changes that do not rerun Python.
+const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+let themeObserver;
+function syncTheme() {
+  let scheme = systemTheme.matches ? 'dark' : 'light';
+  try {
+    const app = window.parent.document.querySelector('[data-testid="stApp"]');
+    if (app) scheme = window.parent.getComputedStyle(app).colorScheme;
+  } catch (error) {
+    // A standalone or cross-origin player follows its own system preference.
+  }
+  document.documentElement.style.colorScheme = scheme;
+}
+try {
+  const app = window.parent.document.querySelector('[data-testid="stApp"]');
+  if (app) {
+    themeObserver = new MutationObserver(syncTheme);
+    themeObserver.observe(app, {attributes: true, attributeFilter: ['class', 'style']});
+  }
+} catch (error) {}
+syncTheme();
+systemTheme.addEventListener('change', syncTheme);
+window.addEventListener('pagehide', () => {
+  themeObserver?.disconnect();
+  systemTheme.removeEventListener('change', syncTheme);
+}, {once: true});
+
+const DATA = __DATA__;
+const au = document.getElementById('au');
+const list = document.getElementById('list');
+const clock = document.getElementById('clock');
+const playback = document.getElementById('playback');
+const audioMessage = document.getElementById('audio-message');
+const seek = document.getElementById('seek');
+const timeline = document.getElementById('timeline');
+const track = document.getElementById('track');
+const playhead = document.getElementById('playhead');
+const ticks = document.getElementById('ticks');
+const tip = document.getElementById('tip');
+const search = document.getElementById('search');
+const result = document.getElementById('result');
+const follow = document.getElementById('follow');
+const followLabel = document.getElementById('follow-label');
+const tabs = [...document.querySelectorAll('.tab')];
+const names = DATA.names || {};
+const segments = DATA.segments;
+const segmentById = new Map(segments.map(seg => [seg.id, seg]));
+const transcriptEnd = segments.reduce((end, seg) => Math.max(end, seg.end), 1);
+const palette = ['var(--c0)', 'var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)'];
+const speakers = [...new Set(segments.map(seg => seg.speaker).filter(Boolean))];
+const speakerColors = new Map(speakers.map((speaker, index) => [speaker, palette[index % palette.length]]));
+const turns = [];
+const rows = new Map();
+let activeTab = 'transcript';
+let activeSegment = null;
+let activeTurn = null;
+let total = transcriptEnd;
+let hasAudio = Boolean(au.getAttribute('src'));
+
+function escHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function fmt(seconds) {
+  const t = Math.max(0, Math.floor(seconds || 0));
+  const hours = Math.floor(t / 3600);
+  const parts = [Math.floor(t / 60) % 60, t % 60];
+  if (hours) parts.unshift(hours);
+  return parts.map(value => String(value).padStart(2, '0')).join(':');
+}
+
+function speakerLabel(speaker) {
+  if (!speaker) return '未归属';
+  return Object.hasOwn(names, speaker) ? names[speaker] || speaker : speaker;
+}
+
+function showAudioState(message) {
+  playback.hidden = !hasAudio;
+  clock.hidden = !hasAudio;
+  followLabel.hidden = !hasAudio;
+  audioMessage.hidden = !message;
+  audioMessage.textContent = message;
+}
+
+function seekTo(t) {
+  if (!hasAudio) return;
+  au.currentTime = Math.max(0, Math.min(t, Number.isFinite(au.duration) ? au.duration : total));
+}
+
+function playAt(t) {
+  seekTo(t);
+  au.play().catch(() => {});
+}
+
+for (const seg of segments) {
+  const last = turns[turns.length - 1];
+  if (last && last.speaker === seg.speaker && seg.start - last.end <= 0.35) {
+    last.end = Math.max(last.end, seg.end);
+    last.text = (last.text + ' ' + (seg.text || '')).trim();
+  } else {
+    turns.push({start: seg.start, end: seg.end, speaker: seg.speaker, text: seg.text || ''});
+  }
+}
+
+function buildTimeline() {
+  seek.max = total;
+  track.querySelectorAll('.block').forEach(block => block.remove());
+  activeTurn = null;
+  for (const turn of turns) {
+    const block = document.createElement('div');
+    block.className = 'block';
+    block.style.left = (turn.start / total * 100) + '%';
+    block.style.width = Math.max(0.25, (turn.end - turn.start) / total * 100) + '%';
+    block.style.background = speakerColors.get(turn.speaker) || 'var(--muted)';
+    turn.block = block;
+    track.appendChild(block);
+  }
+  ticks.replaceChildren();
+  for (let index = 0; index <= 4; index++) {
+    const ratio = index / 4;
+    const tick = document.createElement('span');
+    tick.className = 'tick';
+    tick.style.left = (ratio * 100) + '%';
+    tick.textContent = fmt(total * ratio);
+    ticks.appendChild(tick);
+  }
+}
+
+function scrollToRow(row) {
+  const target = row.getBoundingClientRect();
+  const viewport = list.getBoundingClientRect();
+  if (target.top < viewport.top || target.bottom > viewport.bottom) {
+    list.scrollTop += target.top - viewport.top - 8;
+  }
+}
+
+function updatePlayback() {
+  const now = au.currentTime;
+  clock.textContent = fmt(now) + ' / ' + (Number.isFinite(au.duration) ? fmt(au.duration) : '--:--');
+  seek.value = now;
+  seek.setAttribute('aria-valuetext', fmt(now));
+  playhead.style.left = Math.min(100, now / total * 100) + '%';
+  const turn = turns.find(item => item.start <= now && now < item.end);
+  if (turn !== activeTurn) {
+    activeTurn?.block?.classList.remove('active');
+    turn?.block.classList.add('active');
+    activeTurn = turn;
+  }
+
+  const segment = segments.find(item => item.start <= now && now < item.end);
+  if (segment === activeSegment) return;
+  rows.get(activeSegment)?.classList.remove('active');
+  activeSegment = segment;
+  const row = rows.get(segment);
+  if (row) {
+    row.classList.add('active');
+    if (follow.checked && !search.value.trim()) scrollToRow(row);
+  }
+}
+
+function renderTranscript() {
+  const query = search.value.trim().toLowerCase();
+  const matching = query ? segments.filter(seg =>
+    [seg.text, seg.speaker, speakerLabel(seg.speaker)].some(value => String(value || '').toLowerCase().includes(query))
+  ) : segments;
+  result.hidden = !query;
+  result.textContent = query ? '找到 ' + matching.length + ' 段' : '';
+  if (!matching.length) {
+    list.innerHTML = '<p class="empty">' + (query ? '没有匹配的片段' : '暂无转录片段') + '</p>';
+    return;
+  }
+  const content = document.createDocumentFragment();
+  for (const seg of matching) {
+    const row = document.createElement(hasAudio ? 'button' : 'div');
+    row.className = 'row' + (seg === activeSegment ? ' active' : '');
+    const conf = seg.low ? '<span class="warn">低置信</span>' : '';
+    const mixed = seg.mixed ? '<span class="warn">跨说话人</span>' : '';
+    row.innerHTML = '<span class="time">' + fmt(seg.start) + '–' + fmt(seg.end) + '</span>' +
+      '<span class="spk">' + escHtml(speakerLabel(seg.speaker)) + '</span>' +
+      '<span class="text">' + escHtml(seg.text || '') + conf + mixed + '</span>';
+    if (hasAudio) {
+      row.type = 'button';
+      row.addEventListener('click', () => playAt(seg.start));
+    }
+    rows.set(seg, row);
+    content.appendChild(row);
+  }
+  list.appendChild(content);
+}
+
+function renderMinutes() {
+  const groups = [
+    ['决定', DATA.minutes?.decisions || [], 'text'],
+    ['待办', DATA.minutes?.action_items || [], 'task'],
+    ['待确认', DATA.minutes?.open_questions || [], 'text']
+  ];
+  for (const [title, items, key] of groups) {
+    if (!items.length) continue;
+    const group = document.createElement('section');
+    group.className = 'group';
+    const head = document.createElement('h3');
+    head.textContent = title + ' · ' + items.length;
+    group.appendChild(head);
+    for (const item of items) {
+      const card = document.createElement('article');
+      card.className = 'card';
+      const details = [];
+      if (item.owner) details.push('负责人 ' + speakerLabel(item.owner));
+      if (item.due) details.push('截止 ' + item.due);
+      const extra = details.join(' · ');
+      card.innerHTML = '<h4>' + escHtml(item[key] || '') + '</h4>' +
+        (extra ? '<span class="meta">' + escHtml(extra) + '</span>' : '');
+      for (const source of item.source_ids || []) {
+        const seg = segmentById.get(source);
+        const chip = document.createElement(hasAudio && seg ? 'button' : 'span');
+        chip.className = 'src';
+        chip.textContent = source;
+        if (hasAudio && seg) {
+          chip.type = 'button';
+          chip.setAttribute('aria-label', '播放来源 ' + source + '，' + fmt(seg.start));
+          chip.addEventListener('click', () => playAt(seg.start));
+        }
+        card.appendChild(chip);
+      }
+      group.appendChild(card);
+    }
+    list.appendChild(group);
+  }
+  if (!list.childElementCount) {
+    list.innerHTML = DATA.minutes
+      ? '<p class="empty">暂无纪要条目</p>'
+      : '<p class="empty">请在左侧选择纪要文件</p>';
+  }
+}
+
+function render() {
+  list.replaceChildren();
+  rows.clear();
+  list.scrollTop = 0;
+  result.hidden = true;
+  document.getElementById('tools').hidden = activeTab !== 'transcript';
+  if (activeTab === 'transcript') {
+    renderTranscript();
+    if (follow.checked && !search.value.trim() && rows.has(activeSegment)) scrollToRow(rows.get(activeSegment));
+  } else {
+    renderMinutes();
+  }
+}
+
+function selectTab(tab) {
+  activeTab = tab.dataset.tab;
+  for (const button of tabs) {
+    button.setAttribute('aria-selected', String(button === tab));
+    button.tabIndex = button === tab ? 0 : -1;
+  }
+  list.setAttribute('aria-labelledby', tab.id);
+  render();
+}
+
+for (const tab of tabs) {
+  tab.addEventListener('click', () => selectTab(tab));
+  tab.addEventListener('keydown', event => {
+    const index = tabs.indexOf(tab);
+    const targets = {ArrowLeft: tabs[(index + tabs.length - 1) % tabs.length],
+      ArrowRight: tabs[(index + 1) % tabs.length], Home: tabs[0], End: tabs[tabs.length - 1]};
+    const next = targets[event.key];
+    if (!next) return;
+    event.preventDefault();
+    selectTab(next);
+    next.focus();
+  });
+}
+
+search.addEventListener('input', render);
+follow.addEventListener('change', () => {
+  const row = rows.get(activeSegment);
+  if (follow.checked && row && !search.value.trim()) scrollToRow(row);
+});
+document.getElementById('speed').addEventListener('change', event => {
+  au.playbackRate = Number(event.currentTarget.value);
+});
+seek.addEventListener('input', () => seekTo(Number(seek.value)));
+seek.addEventListener('pointerup', () => au.play().catch(() => {}));
+seek.addEventListener('keydown', event => {
+  if (event.key === 'Enter') au.play().catch(() => {});
+});
+seek.addEventListener('pointermove', event => {
+  if (event.pointerType === 'touch') return;
+  const rect = track.getBoundingClientRect();
+  const offset = event.clientX - rect.left;
+  const t = Math.max(0, Math.min(1, offset / rect.width)) * total;
+  const turn = turns.find(item => t >= item.start && t < item.end);
+  tip.hidden = !turn;
+  if (!turn) return;
+  const text = turn.text.length > 90 ? turn.text.slice(0, 90) + '…' : turn.text;
+  tip.innerHTML = '<b>' + escHtml(speakerLabel(turn.speaker)) + '</b> ' +
+    fmt(turn.start) + '–' + fmt(turn.end) + '<br>' + escHtml(text);
+  tip.style.left = Math.max(0, Math.min(rect.width - tip.offsetWidth, offset)) + 'px';
+});
+timeline.addEventListener('pointerleave', () => { tip.hidden = true; });
+au.addEventListener('loadedmetadata', () => {
+  total = Number.isFinite(au.duration) ? Math.max(1, au.duration, transcriptEnd) : transcriptEnd;
+  buildTimeline();
+  updatePlayback();
+});
+au.addEventListener('timeupdate', updatePlayback);
+au.addEventListener('error', () => {
+  if (!hasAudio) return;
+  hasAudio = false;
+  showAudioState('这段音频无法播放。仍可阅读转录与纪要。');
+  render();
+});
+
+if (hasAudio) {
+  const legend = document.getElementById('legend');
+  for (const [name, color] of speakerColors) {
+    const item = document.createElement('span');
+    item.innerHTML = '<i aria-hidden="true" style="background:' + color + '"></i>' + escHtml(speakerLabel(name));
+    legend.appendChild(item);
+  }
+  buildTimeline();
+}
+showAudioState(DATA.audio_note);
+render();
+</script>
+</body>
+</html>

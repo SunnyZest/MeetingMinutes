@@ -1,16 +1,21 @@
-# 转录 / 说话人分段 / 纪要 / 评价（Python 3.9，CUDA 环境）
+# 统一 Python 3.12 环境依赖（转录 / 说话人分段 / 纪要 / 评价 / 实时采集 / Streamlit 界面）
 faster-whisper==1.2.1
-ctranslate2==4.9.0
-torch==2.5.1+cu121
-numpy==1.26.4
-scipy==1.13.1
-
-# 实时采集（同一个 yolov8 环境，sounddevice 自带 PortAudio）
-sounddevice==0.5.1
-
-# 繁简转换（Whisper 中文会夹杂繁体，统一转简体）
+ctranslate2>=4.5
+av>=11,<16
+numpy
+sounddevice
 zhconv==1.4.3
+setuptools<81
+streamlit
+pandas
 
-# Streamlit 回听界面（Python 3.13 独立环境）
-# streamlit==1.58.0
-# pandas==3.0.3
+# 可选：NVIDIA GPU 轻量 CUDA 加速（无需安装 2.5GB PyTorch；Blackwell/RTX 50 系列需含 nvrtc）
+# nvidia-cublas-cu12
+# nvidia-cudnn-cu12
+# nvidia-cuda-nvrtc-cu12
+
+# 可选：ONNX 神经说话人嵌入后端（如 WeSpeaker / CAM++）
+# onnxruntime
+
+# 开发与测试
+# pytest

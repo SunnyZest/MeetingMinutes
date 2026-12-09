@@ -1,36 +1,35 @@
-"""实时采集 + 流式端点检测 + faster-whisper 出句 + 增量纪要调度。
+"""实时采集 + 流式端点检测（Silero VAD / 双门限能量）+ faster-whisper 出句 + 增量纪要调度。
 
-用法（PowerShell，yolov8 环境）：
+用法（PowerShell）：
 
     # 真实麦克风，自动选默认输入设备
-    D:\\miniconda3\\envs\\yolov8\\python.exe live_worker.py --summary-mode api
+    .\\.venv\\Scripts\\python.exe live_worker.py --summary-mode api
 
     # 先看有哪些输入设备
-    D:\\miniconda3\\envs\\yolov8\\python.exe live_worker.py --list-devices
+    .\\.venv\\Scripts\\python.exe live_worker.py --list-devices
 
-    # 指定设备与会话目录
-    D:\\miniconda3\\envs\\yolov8\\python.exe live_worker.py --input-device 1 --session-id demo_01
+    # 指定设备、热词与 VAD 模式
+    .\\.venv\\Scripts\\python.exe live_worker.py --input-device 1 --session-id demo_01 --vad-mode auto --hotwords "研讨会,目标人群"
 
     # 不用麦克风，用已有音频回放验证整条链路
-    D:\\miniconda3\\envs\\yolov8\\python.exe live_worker.py --input-wav data\\raw\\meeting_01.wav --no-throttle
+    .\\.venv\\Scripts\\python.exe live_worker.py --input-wav data\\raw\\meeting_01.wav --no-throttle
 
 设计说明：
     1. 采集与识别都在本进程内，界面只读 JSON，沿用离线链路的产物约定。
-    2. 端点检测复用 speaker_attribution.py 的双门限思路，但改成滑动窗口统计，
-       因为流式拿不到整段音频的全局分位数。
-    3. 按"句"出结果，不做逐帧流式：whisper 是 30 秒窗口模型，滑窗拼接要额外做
-       文本对齐去重，收益不抵成本；按端点出句延迟约等于一句话时长 + 一次推理。
-    4. 实时阶段不标说话人，speaker 留空，会话结束由 speaker_attribution.py 补。
-    5. 纪要由 live_summary.py 子进程完成，失败不影响采集；调度是单飞的，
-       上一轮没跑完就跳过这一轮，避免堆积。
+    2. 支持 Silero ONNX 流式 VAD（512 采样 / 32 ms 滑窗，保持 LSTM 状态）与传统双门限能量 VAD，
+       默认 --vad-mode auto 优先启用 Silero，不可用时自动退回能量双门限。
+    3. 麦克风设备不支持 16 kHz 时自动按设备原生采样率采集并实时重采样至 16 kHz。
+    4. 长句接近 max_utterance_s 时在末尾 2.5 秒窗口内寻找低能量谷底软切分，避免截断词句。
+    5. 停止录音时自动刷出未结束尾句；终稿全量纪要阻塞等待正在进行的增量纪要，不再被跳过。
+    6. 所有 JSON 状态与产物通过 common.atomic_write_json（按路径加锁 + 唯一临时文件）并发安全落盘。
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -42,6 +41,7 @@ from pathlib import Path
 
 import numpy as np
 
+from common import atomic_write_json, load_json_safe
 from zh_text import available as zh_available
 from zh_text import to_simplified
 
@@ -56,6 +56,12 @@ FRAME_SAMPLES = 400              # 25 ms
 HOP_SAMPLES = 160                # 10 ms
 HOP_MS = HOP_SAMPLES / SAMPLE_RATE * 1000
 
+SILERO_CHUNK_SAMPLES = 512       # 32 ms @ 16 kHz
+SILERO_CONTEXT_SAMPLES = 64
+SILERO_ENTER_THRESHOLD = 0.50
+SILERO_EXIT_THRESHOLD = 0.35
+SILERO_HANGOVER_CHUNKS = 6       # ~192 ms
+
 SPEECH_ENTER_RATIO = 0.35        # 进入语音：噪声底 + 0.35 × 动态范围
 SPEECH_EXIT_RATIO = 0.15         # 退出语音：噪声底 + 0.15 × 动态范围
 HANGOVER_FRAMES = 15             # 退出后保持 150 ms
@@ -67,12 +73,13 @@ MIN_SPEECH_MS = 300              # 短于此值不送去识别
 NOISE_WINDOW_S = 8.0             # 噪声底与局部峰值的统计窗口
 NOISE_REFRESH_FRAMES = 5         # 每 50 ms 重算一次阈值
 PREROLL_S = 0.25                 # 语音起点前多留一点，避免吃掉字头
+SOFT_SPLIT_WINDOW_S = 2.5        # 逼近 max_utterance_s 时在最后 2.5 秒寻找能量谷底切分
 HISTORY_S = 25.0                 # 环形音频历史，需大于 max_utterance + preroll
 
 INSTALL_HINT = """未安装 sounddevice，无法采集麦克风。
 
 安装命令：
-    D:\\miniconda3\\envs\\yolov8\\python.exe -m pip install sounddevice
+    .\\.venv\\Scripts\\python.exe -m pip install sounddevice
 """
 
 
@@ -94,10 +101,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--compute-type", dest="compute_type", default="auto")
     parser.add_argument("--beam-size", dest="beam_size", type=int, default=1,
                         help="实时场景建议 1，牺牲少量精度换延迟")
+    parser.add_argument("--hotwords", default="",
+                        help="领域热词，用逗号分隔，例如：小岚,南侧风扇,预加重")
     parser.add_argument("--initial-prompt", dest="initial_prompt", default="",
                         help="识别提示词，可引导简体中文与专名")
+    parser.add_argument("--vad-mode", dest="vad_mode", choices=["auto", "silero", "energy"],
+                        default="auto", help="端点检测模式：auto（优先 Silero）/ silero / energy")
     parser.add_argument("--max-utterance-s", dest="max_utterance_s", type=float, default=15.0,
-                        help="单句最长秒数，超过强制切分，避免长时间不出结果")
+                        help="单句最长秒数，逼近上限时自动寻谷底软切分")
     parser.add_argument("--min-speech-db", dest="min_speech_db", type=float, default=-60.0,
                         help="整句电平低于此值（dBFS）视为静音丢弃，默认 -60")
     parser.add_argument("--debug", action="store_true", help="打印识别置信度等调试信息")
@@ -105,7 +116,7 @@ def parse_args() -> argparse.Namespace:
                         help="把繁体输出转成简体，默认开启")
     parser.add_argument("--no-simplify", dest="simplify", action="store_false",
                         help="保留模型原始输出，不做繁简转换")
-    parser.add_argument("--summary-mode", dest="summary_mode", choices=["api", "rule", "off"],
+    parser.add_argument("--summary-mode", dest="summary_mode", choices=["api", "ollama", "rule", "off"],
                         default="api", help="增量纪要方式，默认 api")
     parser.add_argument("--summary-every-segments", dest="summary_every_segments", type=int,
                         default=6, help="每新增多少条片段触发一次纪要")
@@ -116,6 +127,83 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-final-summary", dest="final_summary", action="store_false")
     parser.set_defaults(final_summary=True)
     return parser.parse_args()
+
+
+def parse_hotwords_arg(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    return [item.strip() for item in re.split(r"[,，;；]", str(raw)) if item.strip()]
+
+
+def resample_audio(block: np.ndarray, src_rate: int, dst_rate: int = SAMPLE_RATE) -> np.ndarray:
+    """将单声道音频块从 src_rate 重采样至 dst_rate（纯 NumPy，降采样带抗混叠低通滤波）。"""
+    arr = np.asarray(block, dtype=np.float32).reshape(-1)
+    if arr.size == 0 or src_rate <= 0 or dst_rate <= 0 or src_rate == dst_rate:
+        return arr
+
+    # 降采样时先做边缘填充的 Hann 窗 Sinc 低通滤波，抑制高于 Nyquist 的混叠成分
+    if src_rate > dst_rate and arr.size >= 8:
+        ratio = src_rate / float(dst_rate)
+        taps = min(arr.size, max(5, int(round(4.0 * ratio)) | 1))
+        half = taps // 2
+        n = np.arange(-half, half + 1, dtype=np.float64)
+        cutoff = 0.45 * dst_rate / float(src_rate)  # 相对源采样率的归一化截止频率
+        kernel = np.sinc(2.0 * cutoff * n) * np.hanning(taps)
+        kernel_sum = float(np.sum(kernel))
+        if kernel_sum > 1e-12:
+            kernel /= kernel_sum
+            padded = np.pad(arr.astype(np.float64), (half, half), mode="edge")
+            arr = np.convolve(padded, kernel, mode="valid").astype(np.float32)
+
+    out_len = max(1, int(round(arr.size * dst_rate / float(src_rate))))
+    if out_len == arr.size:
+        return arr
+    if arr.size == 1:
+        return np.full(out_len, arr[0], dtype=np.float32)
+    old_x = np.linspace(0.0, 1.0, arr.size, dtype=np.float64)
+    new_x = np.linspace(0.0, 1.0, out_len, dtype=np.float64)
+    return np.interp(new_x, old_x, arr).astype(np.float32)
+
+
+def find_soft_split_sample(
+    audio_window: np.ndarray,
+    window_start_sample: int,
+    *,
+    sample_rate: int = SAMPLE_RATE,
+    frame_samples: int = FRAME_SAMPLES,
+    hop_samples: int = HOP_SAMPLES,
+) -> int:
+    """在末尾窗口内搜索能量最低的局部停顿谷底采样点，用于软切分长句。"""
+    window = np.asarray(audio_window, dtype=np.float64).reshape(-1)
+    end_sample = window_start_sample + int(window.size)
+    if window.size < frame_samples + hop_samples:
+        return end_sample
+
+    total = 1 + (window.size - frame_samples) // hop_samples
+    if total < 3:
+        return end_sample
+
+    offsets = np.arange(frame_samples)
+    starts = np.arange(total) * hop_samples
+    frames = window[starts[:, None] + offsets[None, :]]
+    rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+
+    # 5 帧（~50ms）平滑，避免单个过零点被误判为停顿
+    smooth_len = min(5, rms.size)
+    kernel = np.ones(smooth_len, dtype=np.float64) / smooth_len
+    smoothed = np.convolve(rms, kernel, mode="same")
+
+    min_idx = int(np.argmin(smoothed))
+    min_val = float(smoothed[min_idx])
+    median_val = float(np.median(smoothed))
+
+    # 若谷底能量显著低于窗口中位数（存在真实停顿/词间间隙），则在谷底处切分
+    if median_val > 1e-9 and min_val < 0.75 * median_val:
+        split = window_start_sample + min_idx * hop_samples + frame_samples // 2
+        # 防止切点过贴近窗口起点或终点（保留至少 0.1s 余量）
+        margin = int(0.1 * sample_rate)
+        return max(window_start_sample + margin, min(end_sample - margin, split))
+    return end_sample
 
 
 def resolve_device_arg(raw: str | None):
@@ -164,7 +252,6 @@ def pick_default_device() -> int | None:
     return int(default) if usable(default) else None
 
 
-
 def print_devices() -> None:
     import sounddevice as sd
 
@@ -177,12 +264,7 @@ def print_devices() -> None:
 
 
 class StreamingVAD:
-    """滑动窗口版双门限端点检测。
-
-    与 speaker_attribution.detect_regions 的差别只有一处：那里的噪声底和局部峰值
-    是整段音频的分位数，流式拿不到未来数据，这里改成最近 NOISE_WINDOW_S 秒的
-    分位数，并每 50 ms 刷新一次阈值。
-    """
+    """滑动窗口版双门限端点检测（能量 + 过零率）。"""
 
     def __init__(self) -> None:
         self.window = max(1, int(NOISE_WINDOW_S * 1000 / HOP_MS))
@@ -240,6 +322,156 @@ class StreamingVAD:
         self.hangover = 0
         return ("end", self.start_frame, end_frame)
 
+    @property
+    def active_start_sample(self) -> int:
+        return self.start_frame * HOP_SAMPLES
+
+    @property
+    def current_sample(self) -> int:
+        return max(0, self.frame_index + 1) * HOP_SAMPLES + FRAME_SAMPLES
+
+    def reset_active_start_sample(self, sample_pos: int) -> None:
+        self.active = True
+        self.start_frame = max(0, int(round(sample_pos / HOP_SAMPLES)))
+        self.hangover = 0
+
+
+class SileroStreamingVAD:
+    """流式 Silero VAD 封装（基于 faster-whisper 内置 ONNX 模型，每 512 采样 / 32 ms 推理一次）。"""
+
+    def __init__(
+        self,
+        model=None,
+        *,
+        enter_threshold: float = SILERO_ENTER_THRESHOLD,
+        exit_threshold: float = SILERO_EXIT_THRESHOLD,
+        hangover_chunks: int = SILERO_HANGOVER_CHUNKS,
+    ) -> None:
+        if model is None:
+            from faster_whisper.vad import get_vad_model
+
+            model = get_vad_model()
+        self._model = model
+        self._session = getattr(model, "session", None)
+        self.enter_threshold = enter_threshold
+        self.exit_threshold = exit_threshold
+        self.hangover_chunks = hangover_chunks
+
+        self._h = np.zeros((1, 1, 128), dtype=np.float32)
+        self._c = np.zeros((1, 1, 128), dtype=np.float32)
+        self._context = np.zeros((SILERO_CONTEXT_SAMPLES,), dtype=np.float32)
+
+        self.chunk_index = -1
+        self.active = False
+        self.start_sample = 0
+        self.hangover = 0
+        self.last_prob = 0.0
+
+    def _chunk_prob(self, chunk: np.ndarray) -> float:
+        arr = np.asarray(chunk, dtype=np.float32).reshape(-1)
+        if arr.size < SILERO_CHUNK_SAMPLES:
+            arr = np.pad(arr, (0, SILERO_CHUNK_SAMPLES - arr.size))
+        elif arr.size > SILERO_CHUNK_SAMPLES:
+            arr = arr[:SILERO_CHUNK_SAMPLES]
+
+        if self._session is not None:
+            inp = np.concatenate([self._context, arr]).reshape(1, -1).astype(np.float32, copy=False)
+            out, self._h, self._c = self._session.run(
+                None,
+                {"input": inp, "h": self._h, "c": self._c},
+            )
+            self._context = arr[-SILERO_CONTEXT_SAMPLES:].copy()
+            return float(np.asarray(out).reshape(-1)[0])
+
+        # 兼容无 .session 属性的自定义/Mock 可调用模型
+        out = self._model(arr)
+        return float(np.asarray(out).reshape(-1)[0])
+
+    def push_chunk(self, chunk: np.ndarray) -> tuple[str, int, int] | None:
+        """喂入 512 采样（32 ms @ 16 kHz），返回采样点坐标事件。"""
+        self.chunk_index += 1
+        prob = self._chunk_prob(chunk)
+        self.last_prob = prob
+
+        if not self.active:
+            if prob >= self.enter_threshold:
+                self.active = True
+                self.start_sample = self.chunk_index * SILERO_CHUNK_SAMPLES
+                self.hangover = 0
+                return ("start", self.start_sample, self.start_sample)
+            return None
+
+        if prob >= self.exit_threshold:
+            self.hangover = 0
+            return None
+
+        self.hangover += 1
+        if self.hangover < self.hangover_chunks:
+            return None
+
+        end_chunk = self.chunk_index - self.hangover + 1
+        end_sample = max(self.start_sample + SILERO_CHUNK_SAMPLES, end_chunk * SILERO_CHUNK_SAMPLES)
+        self.active = False
+        self.hangover = 0
+        return ("end", self.start_sample, end_sample)
+
+    @property
+    def active_start_sample(self) -> int:
+        return self.start_sample
+
+    @property
+    def current_sample(self) -> int:
+        return max(0, self.chunk_index + 1) * SILERO_CHUNK_SAMPLES
+
+    def reset_active_start_sample(self, sample_pos: int) -> None:
+        self.active = True
+        self.start_sample = max(0, int(sample_pos))
+        self.hangover = 0
+
+
+def create_vad(requested_mode: str = "auto") -> tuple[StreamingVAD | SileroStreamingVAD, str]:
+    """根据 --vad-mode 初始化 Silero 或能量双门限 VAD。"""
+    mode = str(requested_mode or "auto").lower()
+    if mode in ("auto", "silero"):
+        try:
+            vad = SileroStreamingVAD()
+            return vad, "silero"
+        except Exception as error:
+            print(f"[warn] Silero VAD 加载失败，自动退回能量双门限 VAD：{error}", file=sys.stderr)
+            return StreamingVAD(), "energy"
+    return StreamingVAD(), "energy"
+
+
+def open_microphone_stream(sd, device: int | None, info: dict, callback):
+    """优先以 16 kHz 打开麦克风；失败时退回设备原生采样率并返回实际采样率。"""
+    try:
+        stream = sd.InputStream(
+            samplerate=SAMPLE_RATE,
+            channels=1,
+            dtype="float32",
+            blocksize=BLOCK_SAMPLES,
+            device=device,
+            callback=callback,
+        )
+        return stream, SAMPLE_RATE
+    except Exception as error:
+        native_rate = int(round(float(info.get("default_samplerate") or 48000)))
+        if native_rate <= 0 or native_rate == SAMPLE_RATE:
+            raise
+        native_block = max(1, int(round(BLOCK_SAMPLES * native_rate / float(SAMPLE_RATE))))
+        print(
+            f"[info] 设备不支持 {SAMPLE_RATE} Hz（{error}），改用 {native_rate} Hz 采集并实时重采样至 {SAMPLE_RATE} Hz"
+        )
+        stream = sd.InputStream(
+            samplerate=native_rate,
+            channels=1,
+            dtype="float32",
+            blocksize=native_block,
+            device=device,
+            callback=callback,
+        )
+        return stream, native_rate
+
 
 class LiveSession:
     def __init__(self, args: argparse.Namespace) -> None:
@@ -276,7 +508,10 @@ class LiveSession:
         self.blocks: deque[tuple[int, np.ndarray]] = deque()
         self.total_samples = 0
         self.pcm_buffer = np.zeros(0, dtype=np.float32)
-        self.vad = StreamingVAD()
+
+        requested_vad = getattr(args, "vad_mode", "auto")
+        self.vad, self.vad_mode = create_vad(requested_vad)
+        self.hotwords = parse_hotwords_arg(getattr(args, "hotwords", ""))
 
         self.wav_handle: wave.Wave_write | None = None
         self.wav_lock = threading.Lock()
@@ -285,7 +520,8 @@ class LiveSession:
         self.device = "cpu"
         self.compute_type = "int8"
         self.input_device_name = "file" if args.input_wav else ""
-        self.is_hallucination = lambda text: False  # 加载模型时替换成 transcribe 里的实现
+        self.capture_sample_rate = SAMPLE_RATE
+        self.is_hallucination = lambda text, **kwargs: False  # 加载模型时替换成 transcribe 里的实现
 
         self.summary_lock = threading.Lock()
         self.summary_busy = False
@@ -302,18 +538,9 @@ class LiveSession:
     # ---------- 落盘 ----------
 
     def _atomic_write(self, path: Path, payload: dict) -> None:
-        """写文件失败不能影响采集：Windows 上 os.replace 会撞上界面正在读同一文件。"""
-        text = json.dumps(payload, ensure_ascii=False, indent=2)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        for attempt in range(4):
-            try:
-                tmp.write_text(text, encoding="utf-8")
-                os.replace(tmp, path)
-                return
-            except OSError:
-                time.sleep(0.05 * (attempt + 1))
+        """线程安全的原子写盘：使用 common.atomic_write_json，写失败不中断采集。"""
         try:
-            path.write_text(text, encoding="utf-8")
+            atomic_write_json(path, payload, retries=5, fallback_direct=True)
         except OSError as error:
             print(f"[warn] 写文件失败 {path.name}：{error}", file=sys.stderr)
 
@@ -334,12 +561,15 @@ class LiveSession:
             "capture_blocks": self.capture_blocks,
             "level_db": round(20 * float(np.log10(max(self.level_rms, 1e-8))), 1),
             "level_peak": round(self.level_peak, 4),
+            "vad_mode": self.vad_mode,
             "vad_active": bool(self.vad.active),
             "asr_backlog": self.asr_queue.qsize(),
             "model": self.args.model,
             "device": self.device,
             "compute_type": self.compute_type,
             "input_device": self.input_device_name,
+            "capture_sample_rate": self.capture_sample_rate,
+            "hotwords": self.hotwords,
             "summary_mode": self.args.summary_mode,
             "summary_count": self.summary_count,
             "last_summary_at": self.last_summary_at,
@@ -357,6 +587,7 @@ class LiveSession:
         self._write_state()
 
     def _write_transcript(self) -> None:
+        mean_rtf = round(float(np.mean(self.rtf_samples)), 4) if self.rtf_samples else None
         payload = {
             "audio": {
                 "audio_id": self.session_id,
@@ -372,13 +603,20 @@ class LiveSession:
                 "language": self.args.language,
                 "beam_size": self.args.beam_size,
                 "vad_filter": False,
-                "min_silence_duration_ms": int(HANGOVER_FRAMES * HOP_MS),
+                "vad_mode": self.vad_mode,
+                "min_silence_duration_ms": (
+                    int(round(SILERO_HANGOVER_CHUNKS * SILERO_CHUNK_SAMPLES / SAMPLE_RATE * 1000))
+                    if self.vad_mode == "silero"
+                    else int(HANGOVER_FRAMES * HOP_MS)
+                ),
                 "max_utterance_s": self.args.max_utterance_s,
+                "hotwords": self.hotwords,
                 "initial_prompt": self.args.initial_prompt,
             },
             "segments": self.records,
             "timing": {
-                "mean_rtf": round(float(np.mean(self.rtf_samples)), 4) if self.rtf_samples else None,
+                "mean_rtf": mean_rtf,
+                "rtf": mean_rtf,
             },
             "live": {
                 "source": "microphone" if not self.args.input_wav else "file",
@@ -395,6 +633,8 @@ class LiveSession:
             "source": "microphone" if not self.args.input_wav else "file",
             "input_wav": str(self.args.input_wav) if self.args.input_wav else None,
             "audio_path": str(self.audio_path),
+            "vad_mode": self.vad_mode,
+            "hotwords": self.hotwords,
             "summary_mode": self.args.summary_mode,
             "summary_every_segments": self.args.summary_every_segments,
             "summary_every_seconds": self.args.summary_every_seconds,
@@ -417,12 +657,7 @@ class LiveSession:
                     self.wav_handle = None
 
     def _encode_playback(self) -> None:
-        """把整场录音压成 32 kbps AAC，供回听台内嵌播放。
-
-        原始 wav 是 32 KB/s，半小时就 57 MB，超过回听台 30 MB 的内嵌上限，
-        一旦超限就退回原生播放器，点片段跳转定位会失效。压到 4 KB/s 后
-        半小时约 7 MB，跳转能正常工作。原始 wav 保留不动。
-        """
+        """把整场录音压成 32 kbps AAC，供回听台内嵌播放。"""
         if not self.audio_path.is_file():
             return
         try:
@@ -480,6 +715,58 @@ class LiveSession:
             return np.zeros(0, dtype=np.float32)
         return np.concatenate(pieces)
 
+    def _finalize_samples(self, start_sample: int, end_sample: int, *, apply_preroll: bool = True) -> None:
+        preroll = PREROLL_S if apply_preroll else 0.0
+        start_s = max(0.0, start_sample / SAMPLE_RATE - preroll)
+        end_s = min(self.total_samples / SAMPLE_RATE, end_sample / SAMPLE_RATE)
+        if (end_s - start_s) * 1000 < MIN_SPEECH_MS:
+            return
+        audio = self._extract(start_s, end_s)
+        if audio.size < int(0.2 * SAMPLE_RATE):
+            return
+        # 整句电平兜底：安静房间里的瞬时噪声能让端点检测误触发，这里再挡一道
+        rms = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2))) if audio.size else 0.0
+        speech_db = 20 * float(np.log10(max(rms, 1e-12)))
+        if speech_db < self.args.min_speech_db:
+            return
+        self.total_speech_s += end_s - start_s
+        self.asr_queue.put((round(start_s, 3), round(end_s, 3), audio))
+
+    def _finalize(self, start_frame: int, end_frame: int) -> None:
+        """兼容按帧索引提交片段的接口。"""
+        start_sample = start_frame * HOP_SAMPLES
+        end_sample = end_frame * HOP_SAMPLES + FRAME_SAMPLES
+        self._finalize_samples(start_sample, end_sample, apply_preroll=True)
+
+    def _maybe_soft_split(self) -> None:
+        """长句达到 max_utterance_s 时，在末尾 2.5 秒窗口内寻找低能量谷底软切分。"""
+        if not self.vad.active:
+            return
+        max_samples = int(round(self.args.max_utterance_s * SAMPLE_RATE))
+        start_sample = self.vad.active_start_sample
+        cur_sample = min(self.total_samples, self.vad.current_sample)
+        if cur_sample - start_sample < max_samples:
+            return
+
+        search_span = int(round(min(SOFT_SPLIT_WINDOW_S, self.args.max_utterance_s * 0.5) * SAMPLE_RATE))
+        window_start = max(start_sample + int(0.5 * SAMPLE_RATE), cur_sample - search_span)
+        window_audio = self._extract(window_start / SAMPLE_RATE, cur_sample / SAMPLE_RATE)
+        split_sample = find_soft_split_sample(window_audio, window_start, sample_rate=SAMPLE_RATE)
+        split_sample = max(start_sample + int(0.5 * SAMPLE_RATE), min(cur_sample, split_sample))
+
+        self._finalize_samples(start_sample, split_sample, apply_preroll=True)
+        # 从软切点继续当前句，保留 [split_sample, cur_sample] 尾段不丢词
+        self.vad.reset_active_start_sample(split_sample)
+
+    def _flush_active_utterance(self) -> None:
+        """结束采集时立刻刷出尚未等到静音停顿的尾句，防止最后一句话丢失。"""
+        if not self.vad.active:
+            return
+        start_sample = self.vad.active_start_sample
+        end_sample = max(self.total_samples, self.vad.current_sample)
+        self._finalize_samples(start_sample, end_sample, apply_preroll=True)
+        self.vad.active = False
+
     def _handle_block(self, block: np.ndarray) -> None:
         with self.wav_lock:
             if self.wav_handle is not None:
@@ -494,43 +781,26 @@ class LiveSession:
         self._heartbeat()
 
         self.pcm_buffer = np.concatenate([self.pcm_buffer, block]) if self.pcm_buffer.size else block
-        while self.pcm_buffer.size >= FRAME_SAMPLES:
-            frame = self.pcm_buffer[:FRAME_SAMPLES]
-            self.pcm_buffer = self.pcm_buffer[HOP_SAMPLES:]
-            energy = float(np.log10(np.mean(frame.astype(np.float64) ** 2) + 1e-10))
-            signs = np.signbit(frame)
-            zcr = float(np.mean(signs[1:] != signs[:-1]))
-            event = self.vad.push(energy, zcr)
-            if event is None:
-                continue
-            if event[0] == "start":
-                continue
-            self._finalize(event[1], event[2])
 
-        max_frames = int(self.args.max_utterance_s * 1000 / HOP_MS)
-        if self.vad.active and self.vad.frame_index - self.vad.start_frame >= max_frames:
-            end_frame = self.vad.frame_index
-            self._finalize(self.vad.start_frame, end_frame)
-            # 强制切分后立刻重新开始，避免长段落被整体丢弃
-            self.vad.active = True
-            self.vad.start_frame = end_frame
-            self.vad.hangover = 0
-
-    def _finalize(self, start_frame: int, end_frame: int) -> None:
-        start_s = max(0.0, (start_frame * HOP_SAMPLES) / SAMPLE_RATE - PREROLL_S)
-        end_s = (end_frame * HOP_SAMPLES + FRAME_SAMPLES) / SAMPLE_RATE
-        if (end_s - start_s) * 1000 < MIN_SPEECH_MS:
-            return
-        audio = self._extract(start_s, end_s)
-        if audio.size < int(0.2 * SAMPLE_RATE):
-            return
-        # 整句电平兜底：安静房间里的瞬时噪声能让双门限误触发，这里再挡一道
-        rms = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2))) if audio.size else 0.0
-        speech_db = 20 * float(np.log10(max(rms, 1e-12)))
-        if speech_db < self.args.min_speech_db:
-            return
-        self.total_speech_s += end_s - start_s
-        self.asr_queue.put((round(start_s, 3), round(end_s, 3), audio))
+        if isinstance(self.vad, SileroStreamingVAD):
+            while self.pcm_buffer.size >= SILERO_CHUNK_SAMPLES:
+                chunk = self.pcm_buffer[:SILERO_CHUNK_SAMPLES]
+                self.pcm_buffer = self.pcm_buffer[SILERO_CHUNK_SAMPLES:]
+                event = self.vad.push_chunk(chunk)
+                if event is not None and event[0] == "end":
+                    self._finalize_samples(event[1], event[2], apply_preroll=True)
+                self._maybe_soft_split()
+        else:
+            while self.pcm_buffer.size >= FRAME_SAMPLES:
+                frame = self.pcm_buffer[:FRAME_SAMPLES]
+                self.pcm_buffer = self.pcm_buffer[HOP_SAMPLES:]
+                energy = float(np.log10(np.mean(frame.astype(np.float64) ** 2) + 1e-10))
+                signs = np.signbit(frame)
+                zcr = float(np.mean(signs[1:] != signs[:-1]))
+                event = self.vad.push(energy, zcr)
+                if event is not None and event[0] == "end":
+                    self._finalize(event[1], event[2])
+                self._maybe_soft_split()
 
     # ---------- 识别 ----------
 
@@ -552,6 +822,8 @@ class LiveSession:
                     "vad_filter": False,
                     "condition_on_previous_text": False,
                 }
+                if self.hotwords:
+                    options["hotwords"] = " ".join(self.hotwords)
                 if self.args.initial_prompt:
                     options["initial_prompt"] = self.args.initial_prompt
                 segments, _info = self.model.transcribe(audio, **options)
@@ -565,12 +837,15 @@ class LiveSession:
                         print(f"[dbg] nsp={nsp:.2f} logp={logp:.2f} cr={ratio:.2f} {text}")
                     if not text:
                         continue
-                    # whisper 在噪声上会凭空编句子。这里不能用 no_speech_prob：
-                    # 远场录音的正常句子 nsp 也能到 0.7（实测 meeting_01 有 0.72 的），
-                    # 按它会误杀真话。改用平均对数概率 + 重复度。
+                    # 用平均对数概率 + 重复度过滤明显解码崩溃，再用强/弱幻觉过滤器过滤片尾噪声
                     if logp < -1.2 or ratio > 2.4:
                         continue
-                    if self.is_hallucination(text):
+                    if self.is_hallucination(
+                        text,
+                        avg_logprob=logp,
+                        no_speech_prob=nsp,
+                        compression_ratio=ratio,
+                    ):
                         continue
                     pieces.append({
                         "start": round(start_s + float(segment.start), 3),
@@ -622,7 +897,9 @@ class LiveSession:
         threading.Thread(target=self._run_summary, kwargs={"full": False}, daemon=True).start()
 
     def _run_summary(self, full: bool) -> None:
-        if not self.summary_lock.acquire(blocking=False):
+        # 增量纪要采用非阻塞单飞，避免堆积；结束时的全量终稿必须阻塞等待，绝不跳过
+        acquired = self.summary_lock.acquire(blocking=bool(full))
+        if not acquired:
             return
         self.summary_busy = True
         try:
@@ -657,15 +934,12 @@ class LiveSession:
 
     def _control_loop(self) -> None:
         while not self.stop_event.is_set():
-            try:
-                if self.control_path.is_file():
-                    payload = json.loads(self.control_path.read_text(encoding="utf-8"))
-                    if str(payload.get("cmd", "")).lower() in ("stop", "quit"):
-                        print("[ctl] 收到停止指令")
-                        self.stop_event.set()
-                        return
-            except (OSError, json.JSONDecodeError):
-                pass
+            payload = load_json_safe(self.control_path)
+            if isinstance(payload, dict):
+                if str(payload.get("cmd", "")).lower() in ("stop", "quit"):
+                    print("[ctl] 收到停止指令")
+                    self.stop_event.set()
+                    return
             time.sleep(0.3)
 
     def request_stop(self) -> None:
@@ -674,17 +948,19 @@ class LiveSession:
     # ---------- 主流程 ----------
 
     def _load_model(self) -> None:
-        from transcribe import (MODEL_DIR, is_hallucination, register_torch_cuda_dlls,
+        from transcribe import (MODEL_DIR, is_hallucination, register_cuda_dlls,
                                 resolve_compute_type, resolve_device, resolve_model_path)
         from faster_whisper import WhisperModel
 
         self.is_hallucination = is_hallucination
 
-        register_torch_cuda_dlls()
+        register_cuda_dlls()
         self.device = resolve_device(self.args.device)
         self.compute_type = resolve_compute_type(self.args.compute_type, self.device)
         model_path = resolve_model_path(self.args.model)
-        print(f"加载模型：{model_path} / device={self.device} / compute_type={self.compute_type}")
+        print(f"加载模型：{model_path} / device={self.device} / compute_type={self.compute_type} / vad={self.vad_mode}")
+        if self.hotwords:
+            print(f"热词：{'、'.join(self.hotwords)}")
         self.model = WhisperModel(model_path, device=self.device,
                                   compute_type=self.compute_type,
                                   download_root=str(MODEL_DIR))
@@ -713,15 +989,31 @@ class LiveSession:
             except queue.Full:
                 pass
 
-        with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32",
-                            blocksize=BLOCK_SAMPLES, device=device, callback=callback):
+        stream, active_rate = open_microphone_stream(sd, device, info, callback)
+        self.capture_sample_rate = active_rate
+        self._write_state()
+
+        with stream:
             print("开始采集，Ctrl+C 或界面上的停止按钮结束。")
             while not self.stop_event.is_set():
                 try:
                     block = self.audio_queue.get(timeout=0.2)
                 except queue.Empty:
                     continue
+                if active_rate != SAMPLE_RATE:
+                    block = resample_audio(block, active_rate, SAMPLE_RATE)
                 self._handle_block(block)
+
+        # 排空已入队音频块，再把进行中的尾句刷出，防止停止瞬间丢失最后一句话
+        while True:
+            try:
+                block = self.audio_queue.get_nowait()
+            except queue.Empty:
+                break
+            if active_rate != SAMPLE_RATE:
+                block = resample_audio(block, active_rate, SAMPLE_RATE)
+            self._handle_block(block)
+        self._flush_active_utterance()
 
     def _run_file(self) -> None:
         from faster_whisper.audio import decode_audio
@@ -743,9 +1035,7 @@ class LiveSession:
                 delay = target - time.perf_counter()
                 if delay > 0:
                     time.sleep(delay)
-        if self.vad.active:
-            self._finalize(self.vad.start_frame, self.vad.frame_index + 1)
-            self.vad.active = False
+        self._flush_active_utterance()
 
     def run(self) -> int:
         if hasattr(sys.stdout, "reconfigure"):
@@ -813,6 +1103,7 @@ class LiveSession:
             self._run_summary(full=True)
 
         self.status = "stopped"
+        self._write_transcript()
         self._write_state()
 
         print("-" * 68)

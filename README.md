@@ -7,6 +7,8 @@
 
 两条链路共用同一套字段约定与产物格式，实时结果可以直接拿到回听台上继续校订。
 
+近期改动见 [更新说明](CHANGELOG.md)。
+
 ```text
 离线：音频 ──> ASR ──> 说话人分段 ──> 纪要 ──> 回听与评价
 实时：麦克风 ─> 端点检测 ─> ASR 出句 ─> 增量纪要 ─> 回听 / 会后补说话人
@@ -18,8 +20,10 @@
 
 ### 想看实时效果（最常见）
 
+首次运行请先按 [环境与依赖](#1-环境与依赖) 创建 `.venv` 并安装依赖。选择规则纪要即可跳过大模型配置。
+
 ```powershell
-# 1) 配好大模型 key（只需一次）
+# 1) 配置在线纪要（可选）
 copy config\llm.example.json config\llm.local.json
 # 编辑 config\llm.local.json，把 api_key 填上
 
@@ -27,7 +31,7 @@ copy config\llm.example.json config\llm.local.json
 .\run_app.ps1
 
 # 3) 浏览器打开 http://localhost:8501
-#    侧边栏「开始新会话」→ 点「开始录音」→ 说话 → 点「停止录音」
+#    直播台「新建录音」→ 点「开始录音」→ 说话 → 点「停止录音」
 ```
 
 ### 想复现实验指标
@@ -42,21 +46,16 @@ powershell -ExecutionPolicy Bypass -File .\run_all.ps1
 
 ## 1. 环境与依赖
 
-两个环境的依赖互不兼容（torch/numpy 与 streamlit/pandas），**不要装到一起**。
-
-| 用途 | 解释器 | 依赖 |
-|---|---|---|
-| 转录、分段、纪要、评价、实时采集 | `D:\miniconda3\envs\yolov8\python.exe`（Python 3.9） | `requirements.txt` |
-| 两个 Streamlit 页面 | `D:\Python_\python\python.exe`（Python 3.13） | streamlit 1.58.0、pandas 3.0.3 |
+从项目根目录创建一个 Python 3.12 环境，供离线流程、实时采集和 Streamlit 界面共用。
 
 ```powershell
-D:\miniconda3\envs\yolov8\python.exe -m pip install -r requirements.txt
-D:\Python_\python\python.exe -m pip install streamlit==1.58.0 pandas==3.0.3
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-`requirements.txt` 里的关键版本：faster-whisper 1.2.1、ctranslate2 4.9.0、torch 2.5.1+cu121、numpy 1.26.4、sounddevice 0.5.1（自带 PortAudio）、zhconv 1.4.3。
+启动脚本会查找项目中的 `.venv`。可设置 `MEETING_PY` 指定共用解释器，或分别用 `APP_PY` 和 `LIVE_PY` 指定界面及采集解释器。
 
-有 NVIDIA GPU 时自动用 `cuda + float16`；没有则退回 `cpu + int8`。实时回放压缩用的是 PyAV（yolov8 环境已装）。
+默认推理设备为 `auto`。CUDA 可用时按显卡能力选择精度，否则使用 `cpu + int8`。按需安装 `requirements.txt` 中列出的 CUDA 依赖和 ONNX 说话人嵌入依赖。实时回放压缩使用 PyAV。
 
 ---
 
@@ -65,7 +64,7 @@ D:\Python_\python\python.exe -m pip install streamlit==1.58.0 pandas==3.0.3
 音频和模型权重不进版本库，需要本地准备。
 
 ```powershell
-D:\miniconda3\envs\yolov8\python.exe prepare_data.py
+.\.venv\Scripts\python.exe prepare_data.py
 ```
 
 脚本会检查 `data/audio_manifest.csv` 里的音频、参考文件、`models/` 下的模型快照，并打印缺失项。
@@ -116,10 +115,10 @@ powershell -ExecutionPolicy Bypass -File .\run_all.ps1
 
 ### 3.2 分步执行（以 meeting_01 为例）
 
-以下所有命令都在项目根目录执行，解释器用 yolov8 环境：
+在项目根目录执行以下命令。
 
 ```powershell
-$py = "D:\miniconda3\envs\yolov8\python.exe"
+$py = ".\.venv\Scripts\python.exe"
 $id = "meeting_01"
 $out = "outputs\$id"
 New-Item -ItemType Directory -Force -Path $out | Out-Null
@@ -223,7 +222,7 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
   │ sounddevice 16 kHz 单声道，30 ms 块
   ▼
 live_worker.py
-  ├─ 流式双门限端点检测（8 秒滑窗 p10/p95 + 150 ms hangover）
+  ├─ 流式端点检测（优先 Silero，失败时使用能量检测）
   ├─ faster-whisper 逐句识别（beam=1，不开启逐帧流式）
   ├─ 整句电平 / 对数概率 / 重复度 / 幻觉黑名单 四道过滤
   ├─ 输出 → outputs/live/<id>/transcript_live.json
@@ -233,7 +232,7 @@ live_worker.py
                            live_app.py 每秒轮询显示
 ```
 
-采集与识别在 yolov8 环境，界面在 Python 3.13 环境，**两者只通过 JSON 通信**。
+采集和识别由独立进程执行。Streamlit 界面读取会话 JSON 来更新状态与结果。
 
 ### 4.2 配置大模型 key
 
@@ -258,7 +257,7 @@ copy config\llm.example.json config\llm.local.json
 自检：
 
 ```powershell
-D:\miniconda3\envs\yolov8\python.exe live_summary.py --check
+.\.venv\Scripts\python.exe live_summary.py --check
 ```
 
 看到「接口可用 / 模型：deepseek-flash / 延迟 x 秒 / 返回 'ok'」即通。
@@ -274,7 +273,7 @@ D:\miniconda3\envs\yolov8\python.exe live_summary.py --check
 
 ### 4.4 录音
 
-在直播台侧边栏「开始新会话」里设置：
+在直播台点击「新建录音」。推理设备和切句参数收在「高级设置」。
 
 | 选项 | 说明 |
 |---|---|
@@ -301,7 +300,7 @@ D:\miniconda3\envs\yolov8\python.exe live_summary.py --check
 ### 4.7 不用界面直接跑
 
 ```powershell
-$py = "D:\miniconda3\envs\yolov8\python.exe"
+$py = ".\.venv\Scripts\python.exe"
 
 # 看输入设备序号
 & $py live_worker.py --list-devices
@@ -340,12 +339,14 @@ data/raw/live/
 
 ## 5. 界面使用
 
+右上角「外观」菜单可切换跟随系统（System）、浅色（Light）和深色（Dark）。选择会保存在当前浏览器中，直播台、回听台与播放器同步切换。
+
 ### 5.1 直播台
 
-- 指标区每秒刷新：已运行、片段、采集时长、语音时长、识别延迟、字数
+- 会话卡每秒刷新录音时长、转录片段、字数和识别延迟，采集详情中可查看采集和语音时长
 - 转录最新在上、最近 40 条，最新一条高亮
 - 纪要按「决定 / 待办 / 待确认」分色卡片，每条附 `source_ids`
-- 文件页可下载全部 JSON、按需加载回放
+- 「会话文件」可下载 JSON、按需回放录音
 - 已结束会话的历史错误收进折叠区，不会误报成当前故障
 
 ### 5.2 回听台
@@ -354,21 +355,22 @@ data/raw/live/
 
 - 换转录 → 音频自动切到该转录记录的音频（优先 m4a），纪要自动切到同目录的纪要
 - 手动改过会保持，直到再换转录
-- 纪要候选顺序：`minutes_live.json` > `minutes.json` > `minutes_final.json` > `minutes_llm.json`
+- 纪要候选顺序：`minutes_final.json` > `minutes_llm.json` > `minutes_live.json` > `minutes.json`
 
 主区域：
 
-- 播放器 + 时间轴在顶部，说话人分色；点击行或拖动时间轴定位播放
-- 「转录校订与导出」：直接改文字与说话人，表格内部滚动，逐条记修订，可导出 JSON 和 CSV
-- 「纪要校订与导出」：改决定/待办/待确认，可导出修订版和修订记录
+- 可按说话人或关键词搜索转录，点击片段或拖动时间轴定位，播放时高亮当前片段
+- 可调节倍速与跟随播放；未匹配到录音时仍可查看转录和纪要
+- 「转录校订」：直接改文字与说话人，表格内部滚动，逐条记修订，可导出 JSON 和 CSV
+- 「纪要校订」：改决定/待办/待确认，可导出修订版和修订记录
 - 校订后的数据会同步给播放器，点 `source_ids` 能跳到对应片段
 - 说话人改名映射可导出
 
 ### 5.3 单独启动某个页面
 
 ```powershell
-D:\Python_\python\python.exe -m streamlit run live_app.py   # 只有直播台
-D:\Python_\python\python.exe -m streamlit run app.py        # 只有回听台
+.\.venv\Scripts\python.exe -m streamlit run live_app.py   # 只有直播台
+.\.venv\Scripts\python.exe -m streamlit run app.py        # 只有回听台
 ```
 
 ---
@@ -382,7 +384,7 @@ D:\Python_\python\python.exe -m streamlit run app.py        # 只有回听台
 | `--audio` | 自动挑 data/raw 最大音频 | 输入音频 |
 | `--model` | small | tiny / base / small / medium，优先用本地快照 |
 | `--device` | auto | auto / cuda / cpu |
-| `--compute-type` | auto | cuda 用 float16，cpu 用 int8 |
+| `--compute-type` | auto | CUDA 按显卡能力选择，CPU 用 int8 |
 | `--language` | zh | 识别语言 |
 | `--min-silence-ms` | 500 | VAD 静音阈值 |
 | `--hotwords` | 空 | 领域热词，逗号分隔 |
@@ -396,7 +398,8 @@ D:\Python_\python\python.exe -m streamlit run app.py        # 只有回听台
 | `--num-speakers` | 0 | 已知人数；0 用轮廓系数自动选 |
 | `--max-speakers` | 4 | 自动选择的上限 |
 | `--merge-gap-ms` | 200 | 小于该间隔的区间合并 |
-| `--prosody-weight` | 6.0 | F0/能量特征聚类权重 |
+| `--prosody-weight` | 0.5 | F0/能量特征聚类权重 |
+| `--backend` / `--embedding-model` | mfcc / 空 | 切换到 ONNX 时指定嵌入模型路径 |
 | `--min-region-ms` | 300 | 短于此值的语音区间丢弃 |
 
 ### live_worker.py
@@ -406,7 +409,8 @@ D:\Python_\python\python.exe -m streamlit run app.py        # 只有回听台
 | `--session-id` / `--session-dir` | 时间戳 | 会话编号 / 输出目录 |
 | `--input-wav` / `--no-throttle` | 空 | 文件回放模式，后者按文件速度跑 |
 | `--input-device` / `--list-devices` | 自动挑真实麦克风 | 输入设备 |
-| `--summary-mode` | api | api / rule / off |
+| `--summary-mode` | api | api / ollama / rule / off |
+| `--vad-mode` | auto | 优先 Silero，可手动指定 silero / energy |
 | `--summary-every-segments` | 6 | 每多少条片段整理一次 |
 | `--summary-every-seconds` | 45 | 或每多少秒语音整理一次 |
 | `--max-utterance-s` | 15 | 单句超时强制切分 |
@@ -418,7 +422,7 @@ D:\Python_\python\python.exe -m streamlit run app.py        # 只有回听台
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `--mode` | api | api / rule |
+| `--mode` | api | api / ollama / rule |
 | `--full` | 关 | 忽略 coverage，用整场转录重算 |
 | `--max-new-segments` | 200 | 每批最多合并多少条，超出自动分批 |
 | `--check` | 关 | 只测接口连通性与模型名 |

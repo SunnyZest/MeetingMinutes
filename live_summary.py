@@ -1,52 +1,59 @@
 """增量纪要：上一版纪要 + 新增转录片段 -> 更新后的 minutes_live.json。
 
-用法（PowerShell，yolov8 环境）：
+用法（PowerShell）：
 
     # 增量（默认，只处理 coverage 之后的新片段）
-    D:\\miniconda3\\envs\\yolov8\\python.exe live_summary.py `
+    .\\.venv\\Scripts\\python.exe live_summary.py `
         --transcript outputs\\live\\live_20261207_223000\\transcript_live.json `
         --output outputs\\live\\live_20261207_223000\\minutes_live.json --mode api
 
+    # 使用本地 Ollama
+    .\\.venv\\Scripts\\python.exe live_summary.py --transcript ... --output ... --mode ollama
+
     # 全量终稿（忽略 coverage，用整场转录重算）
-    D:\\miniconda3\\envs\\yolov8\\python.exe live_summary.py --transcript ... --output ... --full
+    .\\.venv\\Scripts\\python.exe live_summary.py --transcript ... --output ... --full
 
     # 不联网，只用关键词规则
-    D:\\miniconda3\\envs\\yolov8\\python.exe live_summary.py --transcript ... --mode rule
+    .\\.venv\\Scripts\\python.exe live_summary.py --transcript ... --mode rule
 
 密钥与地址的读取顺序：命令行参数 > 环境变量 > config/llm.local.json。
-环境变量：LLM_BASE_URL / LLM_API_KEY / LLM_MODEL。
+环境变量：LLM_BASE_URL / LLM_API_KEY / LLM_MODEL / OLLAMA_URL / OLLAMA_MODEL。
 
 设计约束（沿用 minutes.py）：
     1. LLM 只负责合并整理，不生成或改写转录文字。
     2. owner 只能来自转录中的说话人编号，实时阶段没有说话人，统一填"待确认"。
     3. due 只能来自原文明确出现的时间表达，否则"待确认"。
     4. 每条必须带 source_ids，且必须能在 transcript 中找到。
-    5. 接口失败、格式错误或校验不通过时退回规则版，并把原因写进 generator。
+    5. 接口失败、格式错误或结构失效时退回规则版，并把原因写进 generator。
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
-import time
 import urllib.error
-import urllib.request
 from datetime import datetime
 from pathlib import Path
 
+from common import PENDING, SECTIONS, atomic_write_json, load_json_safe, segment_line
+from llm_client import (
+    CONFIG_PATH,
+    DEFAULT_API_BASE_URL,
+    DEFAULT_API_MODEL,
+    call_llm_json,
+    check_endpoint,
+    extract_json,
+    resolve_config,
+)
+
 SCRIPT_DIR = Path(__file__).resolve().parent
-CONFIG_PATH = SCRIPT_DIR / "config" / "llm.local.json"
 
 SCHEMA_VERSION = "1.0"
 PROMPT_VERSION = "live-minutes-v1"
-PENDING = "待确认"
-# 2026-12 起 DeepSeek 的通用模型叫 deepseek-flash（deepseek-chat 是旧名）
-DEFAULT_MODEL = "deepseek-flash"
-DEFAULT_BASE_URL = "https://api.deepseek.com"
-SECTIONS = ("decisions", "action_items", "open_questions")
+DEFAULT_MODEL = DEFAULT_API_MODEL
+DEFAULT_BASE_URL = DEFAULT_API_BASE_URL
 
 SYSTEM_PROMPT = """你是会议纪要合并器。输入包含两部分：
 A. 已有纪要（JSON，可能为空数组）
@@ -62,10 +69,10 @@ B. 本次新增的转录片段，每行格式为 [seg_id] SPEAKER_x start-end秒
 }
 
 必须遵守的规则：
-1. A 中仍然有效的条目要保留，source_ids 不许修改、不许删除。
+1. A 中仍然有效的条目要保留，source_ids 不许修改、不许删除；若被新结论推翻或合并，可更新措辞并合并 source_ids。
 2. 新增条目只能引用 B 中出现过的 seg_id。
 3. 同一件事不要重复：语义相同就合并成一条，source_ids 取并集。
-4. owner 只能填 SPEAKER_数字 或"待确认"，实时阶段没有说话人信息，一律填"待确认"。
+4. owner 只能填转录中出现的 SPEAKER_数字 或"待确认"，实时阶段没有说话人信息，一律填"待确认"。
 5. due 只能填原文明确出现的时间表达，否则填"待确认"，不要推测。
 6. 没有对应条目时返回空数组，不要编造。
 """
@@ -75,10 +82,11 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="增量纪要：transcript_live.json -> minutes_live.json")
     parser.add_argument("--transcript", type=Path, help="输入的 transcript_live.json")
     parser.add_argument("--output", type=Path, help="输出的 minutes_live.json")
-    parser.add_argument("--mode", choices=["api", "rule"], default="api")
+    parser.add_argument("--mode", choices=["api", "ollama", "rule"], default="api")
     parser.add_argument("--full", action="store_true", help="忽略 coverage，用整场转录重算")
     parser.add_argument("--model", default=None)
     parser.add_argument("--base-url", dest="base_url", default=None)
+    parser.add_argument("--ollama-url", dest="ollama_url", default=None)
     parser.add_argument("--api-key", dest="api_key", default=None)
     parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument("--max-new-segments", dest="max_new_segments", type=int, default=200,
@@ -89,30 +97,18 @@ def parse_args() -> argparse.Namespace:
 
 
 def load_json(path: Path) -> dict | None:
-    if not path.is_file():
-        return None
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
+    return load_json_safe(path, default=None)
 
 
 def load_config(args: argparse.Namespace) -> dict:
-    file_config = load_json(CONFIG_PATH) or {}
-    base_url = (args.base_url or os.environ.get("LLM_BASE_URL")
-                or file_config.get("base_url") or DEFAULT_BASE_URL)
-    api_key = (args.api_key or os.environ.get("LLM_API_KEY")
-               or file_config.get("api_key") or "")
-    model = (args.model or os.environ.get("LLM_MODEL")
-             or file_config.get("model") or DEFAULT_MODEL)
-    return {"base_url": str(base_url).rstrip("/"), "api_key": str(api_key), "model": str(model)}
-
-
-def segment_line(segment: dict) -> str:
-    speaker = segment.get("speaker") or "SPEAKER_?"
-    start = float(segment.get("start", 0.0))
-    end = float(segment.get("end", 0.0))
-    return f"[{segment.get('seg_id')}] {speaker} {start:.2f}-{end:.2f}s {segment.get('text', '')}"
+    mode = getattr(args, "mode", "api")
+    return resolve_config(
+        "ollama" if mode == "ollama" else "api",
+        model=getattr(args, "model", None),
+        base_url=getattr(args, "base_url", None),
+        api_key=getattr(args, "api_key", None),
+        ollama_url=getattr(args, "ollama_url", None),
+    )
 
 
 def compact_minutes(minutes: dict) -> dict:
@@ -121,80 +117,26 @@ def compact_minutes(minutes: dict) -> dict:
     for key in SECTIONS:
         items = []
         for item in minutes.get(key, []) or []:
+            if not isinstance(item, dict):
+                continue
             if key == "action_items":
                 items.append({
                     "task": item.get("task", ""),
                     "owner": item.get("owner", PENDING),
                     "due": item.get("due", PENDING),
-                    "source_ids": item.get("source_ids", []),
+                    "source_ids": list(item.get("source_ids", []) or []),
                 })
             else:
                 items.append({
                     "text": item.get("text", ""),
-                    "source_ids": item.get("source_ids", []),
+                    "source_ids": list(item.get("source_ids", []) or []),
                 })
         result[key] = items
     return result
 
 
-def extract_json(text: str) -> dict:
-    cleaned = text.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```[a-zA-Z]*\s*", "", cleaned)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start < 0 or end <= start:
-        raise ValueError("返回内容里没有 JSON 对象")
-    return json.loads(cleaned[start:end + 1])
-
-
 def call_api(config: dict, user_content: str, timeout: int) -> dict:
-    if not config["api_key"]:
-        raise RuntimeError(
-            "没有配置 API key。三种方式任选：\n"
-            "  1) 环境变量 LLM_API_KEY\n"
-            f"  2) 写进 {CONFIG_PATH}（已被 .gitignore 的 *.local.json 忽略）\n"
-            "  3) 命令行 --api-key"
-        )
-
-    url = f"{config['base_url']}/chat/completions"
-    body = {
-        "model": config["model"],
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_content},
-        ],
-        "temperature": 0,
-        "stream": False,
-    }
-    attempts = [dict(body, response_format={"type": "json_object"}), body]
-    last_error: Exception | None = None
-    for payload in attempts:
-        request = urllib.request.Request(
-            url,
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {config['api_key']}",
-            },
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                data = json.loads(response.read().decode("utf-8"))
-            content = ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "")
-            if not str(content).strip():
-                raise RuntimeError("接口返回空内容")
-            return extract_json(content)
-        except urllib.error.HTTPError as error:
-            detail = error.read().decode("utf-8", errors="replace")[:300]
-            last_error = RuntimeError(f"HTTP {error.code}：{detail}")
-            if error.code in (400, 404, 422) and payload is attempts[0]:
-                continue  # 有的服务不支持 response_format，去掉再试一次
-            raise last_error
-        except urllib.error.URLError as error:
-            raise RuntimeError(f"连接失败：{error.reason}") from error
-    raise last_error or RuntimeError("接口调用失败")
+    return call_llm_json(config, SYSTEM_PROMPT, user_content, timeout=timeout, temperature=0)
 
 
 def normalize_key(text: str) -> str:
@@ -202,33 +144,45 @@ def normalize_key(text: str) -> str:
     return re.sub(r"[\s，。、；：？！,.;:?!\-—\"'“”‘’（）()《》\[\]]", "", str(text or ""))
 
 
-def coerce_fields(item: dict, key: str) -> dict:
-    """把明显不合规的字段拉回可校验范围，避免整条被丢弃。"""
+def _prepare_item(item: dict, key: str, *, coerce_owner: bool = False) -> dict:
+    """规范化条目基本结构；LLM 模式下保留非法 owner，交由 validate() 明确记入 rejected。"""
     if key == "action_items":
-        owner = str(item.get("owner") or PENDING).strip()
-        if not re.fullmatch(r"SPEAKER_\d+", owner):
+        owner = str(item.get("owner") or PENDING).strip() or PENDING
+        if coerce_owner and owner != PENDING and not re.fullmatch(r"SPEAKER_\d+", owner):
             owner = PENDING
         due = str(item.get("due") or PENDING).strip() or PENDING
         return {
             "task": str(item.get("task") or item.get("text") or "").strip(),
             "owner": owner,
             "due": due,
-            "source_ids": item.get("source_ids") or [],
+            "source_ids": list(item.get("source_ids") or []) if isinstance(item.get("source_ids"), list) else [],
         }
     return {
         "text": str(item.get("text") or item.get("task") or "").strip(),
-        "source_ids": item.get("source_ids") or [],
+        "source_ids": list(item.get("source_ids") or []) if isinstance(item.get("source_ids"), list) else [],
     }
 
 
-def merge_sections(previous: dict, incoming: dict) -> dict:
-    """按语义键合并：同键条目合并 source_ids，保持已有顺序。"""
-    merged: dict[str, list[dict]] = {}
+# 向后兼容（显式保留但不用于静默掩盖 LLM 字段）
+def coerce_fields(item: dict, key: str) -> dict:
+    return _prepare_item(item, key, coerce_owner=False)
+
+
+def _has_any_items(payload: dict) -> bool:
+    return any(bool(payload.get(key)) for key in SECTIONS)
+
+
+def deduplicate_sections(payload: dict, *, coerce_owner: bool = False) -> dict:
+    """对单份完整纪要内部做同键去重（合并 source_ids），不把旧条目强行并回。"""
+    cleaned: dict[str, list[dict]] = {}
     for key in SECTIONS:
         bucket: list[dict] = []
         index: dict[str, int] = {}
-        for source in (previous.get(key, []) or []) + (incoming.get(key, []) or []):
-            item = coerce_fields(source, key)
+        raw_items = payload.get(key, []) if isinstance(payload, dict) else []
+        for source in raw_items or []:
+            if not isinstance(source, dict):
+                continue
+            item = _prepare_item(source, key, coerce_owner=coerce_owner)
             content = item.get("task") if key == "action_items" else item.get("text")
             if not content:
                 continue
@@ -242,8 +196,17 @@ def merge_sections(previous: dict, incoming: dict) -> dict:
                 continue
             index[lookup] = len(bucket)
             bucket.append(item)
-        merged[key] = bucket
-    return merged
+        cleaned[key] = bucket
+    return cleaned
+
+
+def merge_sections(previous: dict, incoming: dict, *, coerce_owner: bool = False) -> dict:
+    """按语义键合并两份纪要（仅用于 rule 模式增量合并，因为规则版只看新增 batch）。"""
+    combined = {
+        key: list(previous.get(key, []) or []) + list(incoming.get(key, []) or [])
+        for key in SECTIONS
+    }
+    return deduplicate_sections(combined, coerce_owner=coerce_owner)
 
 
 def build_user_content(previous: dict, new_segments: list[dict], full: bool) -> str:
@@ -258,51 +221,160 @@ def build_user_content(previous: dict, new_segments: list[dict], full: bool) -> 
 
 def check_api(config: dict, timeout: int) -> int:
     """发一次最小请求，确认 key、地址与模型名都对。"""
-    if not config["api_key"]:
-        print("没有配置 API key。设置环境变量 LLM_API_KEY，或填进 "
-              f"{CONFIG_PATH}（模板见 config/llm.example.json）。", file=sys.stderr)
-        return 2
+    ok, message, details = check_endpoint(config, timeout=timeout)
+    stream = sys.stdout if ok else sys.stderr
+    print(message, file=stream)
+    if ok:
+        return 0
+    return 2 if details.get("missing_api_key") else 1
 
-    url = f"{config['base_url']}/chat/completions"
-    body = {
-        "model": config["model"],
-        "messages": [{"role": "user", "content": "只回复两个字符：ok"}],
-        "max_tokens": 32,
+
+def build_from_rules(segments: list[dict]) -> dict:
+    from minutes import build_from_rules as rule_build
+
+    return rule_build({"segments": segments})
+
+
+def run_incremental_summary(
+    transcript: dict,
+    previous_payload: dict | None,
+    *,
+    mode: str = "api",
+    full: bool = False,
+    config: dict | None = None,
+    timeout: int = 120,
+    max_new_segments: int = 200,
+) -> dict | None:
+    """执行增量或全量纪要整理，返回待落盘的 minutes payload；若无新增片段返回 None。"""
+    from minutes import normalize, validate
+
+    segments: list[dict] = transcript["segments"]
+    if not segments:
+        return None
+
+    prev_data = previous_payload or {}
+    coverage = prev_data.get("coverage") or {}
+    covered = 0 if full else int(coverage.get("segment_count") or 0)
+    covered = max(0, min(covered, len(segments)))
+
+    pending = segments if full else segments[covered:]
+    if not pending and not full:
+        return None
+
+    chunk = max(1, max_new_segments) if max_new_segments > 0 else len(pending)
+    batches = [pending[i:i + chunk] for i in range(0, len(pending), chunk)] or [[]]
+
+    previous = ({key: [] for key in SECTIONS} if full else compact_minutes(prev_data))
+
+    use_llm = mode in ("api", "ollama")
+    generator: dict = {
+        "mode": mode,
+        "model": None,
+        "prompt_version": PROMPT_VERSION if use_llm else None,
         "temperature": 0,
-        "stream": False,
+        "full": bool(full),
+        "batches": len(batches),
+        "created_at": datetime.now().isoformat(timespec="seconds"),
     }
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {config['api_key']}"},
-    )
-    started = time.perf_counter()
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            data = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as error:
-        detail = error.read().decode("utf-8", errors="replace")[:300]
-        print(f"接口返回 HTTP {error.code}：{detail}", file=sys.stderr)
-        if error.code == 401:
-            print("key 无效或已过期，去 platform.deepseek.com/api_keys 重新生成。", file=sys.stderr)
-        elif error.code == 400 and "model" in detail.lower():
-            print("模型名可能不对，试试 --model deepseek-flash。", file=sys.stderr)
-        elif error.code == 402:
-            print("账户余额不足。", file=sys.stderr)
-        return 1
-    except urllib.error.URLError as error:
-        print(f"连接失败：{error.reason}", file=sys.stderr)
-        return 1
+    if use_llm and config is not None:
+        generator["model"] = config["model"]
+        generator["endpoint"] = config["base_url"]
 
-    elapsed = time.perf_counter() - started
-    content = ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "")
-    usage = data.get("usage") or {}
-    print(f"接口可用：{config['base_url']}")
-    print(f"模型：{config['model']}    延迟：{elapsed:.2f} 秒    "
-          f"tokens：{usage.get('prompt_tokens')} + {usage.get('completion_tokens')}")
-    print(f"返回：{str(content).strip()!r}")
-    return 0
+    merged = previous
+    processed = 0
+    llm_ok_batches = 0
+    fallback_batches = 0
+    fallback_reasons: list[str] = []
+
+    for index, batch in enumerate(batches, start=1):
+        if not batch:
+            continue
+        if len(batches) > 1:
+            print(f"第 {index}/{len(batches)} 批：{len(batch)} 条片段")
+
+        if use_llm and config is not None:
+            try:
+                raw = call_api(config, build_user_content(merged, batch, full), timeout)
+                if not isinstance(raw, dict):
+                    raise ValueError("接口返回的不是 JSON 对象")
+                has_schema = any(k in raw for k in SECTIONS)
+                if not has_schema:
+                    raise ValueError("返回 JSON 缺少标准纪要字段")
+
+                candidate = deduplicate_sections(raw, coerce_owner=False)
+                raw_entry_count = sum(
+                    len(raw.get(k) or []) for k in SECTIONS if isinstance(raw.get(k), list)
+                )
+                # 安全保护：已有非空纪要时，若增量整理返回全空（或模型返回条目均损坏）则保留 previous 并退回规则补充
+                if _has_any_items(merged) and not _has_any_items(candidate):
+                    if raw_entry_count > 0:
+                        raise ValueError("模型返回条目均无法解析，已保留已有纪要并降级")
+                    if not full:
+                        raise ValueError("增量整理返回空纪要，已保留已有纪要并降级")
+                merged = candidate
+                llm_ok_batches += 1
+            except (RuntimeError, ValueError, json.JSONDecodeError, urllib.error.URLError,
+                    ConnectionError, TimeoutError, OSError) as error:
+                print(f"接口整理失败，本批退回规则版：{error}", file=sys.stderr)
+                rule_raw = build_from_rules(batch)
+                merged = merge_sections(merged, rule_raw, coerce_owner=True)
+                fallback_batches += 1
+                fallback_reasons.append(f"batch#{index}:{error}")
+        else:
+            rule_raw = build_from_rules(batch)
+            merged = merge_sections(merged, rule_raw, coerce_owner=True)
+        processed += len(batch)
+
+    if use_llm and fallback_batches > 0:
+        reason_text = "; ".join(fallback_reasons)[:300]
+        if llm_ok_batches == 0:
+            generator.update({
+                "mode": "rule",
+                "prompt_version": None,
+                "fallback_from": mode,
+                "fallback_reason": reason_text,
+                "partial_fallback": False,
+            })
+        else:
+            generator.update({
+                "mode": mode,
+                "fallback_from": mode,
+                "fallback_reason": reason_text,
+                "partial_fallback": True,
+                "fallback_batches": fallback_batches,
+            })
+
+    cleaned, report = validate(normalize(merged), {"segments": segments})
+
+    # 若全部批次都走 LLM，且本轮校验拒绝了全部条目导致 0 条保留，而此前已有纪要，保留之前已校验纪要并标记回退
+    if (use_llm and fallback_batches == 0 and not report["ok"]
+            and sum(report["counts"].values()) == 0 and _has_any_items(previous)):
+        prev_cleaned, prev_report = validate(normalize(previous), {"segments": segments})
+        prev_report["rejected_from_llm"] = report["rejected"]
+        prev_report["issues"] = list(prev_report["issues"]) + [
+            f"本轮 {mode} 输出全部未通过校验（拒绝 {len(report['rejected'])} 条），已保留上一版纪要"
+        ]
+        cleaned, report = prev_cleaned, prev_report
+        generator.update({
+            "fallback_from": mode,
+            "fallback_reason": f"validation_rejected_all:{len(report['rejected_from_llm'])}",
+            "partial_fallback": True,
+        })
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "audio_id": (transcript.get("audio") or {}).get("audio_id"),
+        "generator": generator,
+        "decisions": cleaned["decisions"],
+        "action_items": cleaned["action_items"],
+        "open_questions": cleaned["open_questions"],
+        "validation": report,
+        "coverage": {
+            "segment_count": covered + processed,
+            "last_seg_id": segments[min(covered + processed, len(segments)) - 1].get("seg_id"),
+            "updated_at": datetime.now().isoformat(timespec="seconds"),
+        },
+    }
 
 
 def main() -> int:
@@ -328,95 +400,42 @@ def main() -> int:
         return 0
 
     previous_payload = load_json(args.output) or {}
-    coverage = previous_payload.get("coverage") or {}
-    covered = 0 if args.full else int(coverage.get("segment_count") or 0)
-    covered = max(0, min(covered, len(segments)))
+    config = load_config(args) if args.mode in ("api", "ollama") else None
 
-    pending = segments if args.full else segments[covered:]
-    if not pending and not args.full:
+    output = run_incremental_summary(
+        transcript,
+        previous_payload,
+        mode=args.mode,
+        full=bool(args.full),
+        config=config,
+        timeout=args.timeout,
+        max_new_segments=args.max_new_segments,
+    )
+    if output is None:
+        covered = int((previous_payload.get("coverage") or {}).get("segment_count") or 0)
         print(f"没有新增片段（已覆盖 {covered} 条），跳过本轮纪要。")
         return 0
 
-    # 分批：既避免一次塞进超长上下文，也保证不会漏片段。
-    # 之前是先截断再写 coverage=len(segments)，被截掉的尾巴会被永久跳过。
-    chunk = max(1, args.max_new_segments) if args.max_new_segments > 0 else len(pending)
-    batches = [pending[i:i + chunk] for i in range(0, len(pending), chunk)] or [[]]
+    atomic_write_json(args.output, output)
 
-    previous = ({key: [] for key in SECTIONS} if args.full
-                else compact_minutes(previous_payload))
-
-    generator = {
-        "mode": args.mode,
-        "model": None,
-        "prompt_version": PROMPT_VERSION,
-        "temperature": 0,
-        "full": bool(args.full),
-        "batches": len(batches),
-        "created_at": datetime.now().isoformat(timespec="seconds"),
-    }
-
-    config = load_config(args) if args.mode == "api" else None
-    if config is not None:
-        generator["model"] = config["model"]
-        generator["endpoint"] = config["base_url"]
-
-    merged = previous
-    processed = 0
-    for index, batch in enumerate(batches, start=1):
-        if not batch:
-            continue
-        if len(batches) > 1:
-            print(f"第 {index}/{len(batches)} 批：{len(batch)} 条片段")
-        raw: dict
-        if config is not None:
-            try:
-                raw = call_api(config, build_user_content(merged, batch, args.full), args.timeout)
-            except (RuntimeError, ValueError, json.JSONDecodeError) as error:
-                print(f"接口整理失败，本批退回规则版：{error}", file=sys.stderr)
-                raw = build_from_rules(batch)
-                generator.update({"mode": "rule", "fallback_from": "api",
-                                  "fallback_reason": str(error)[:300]})
-        else:
-            raw = build_from_rules(batch)
-        merged = merge_sections(merged, raw if isinstance(raw, dict) else {})
-        processed += len(batch)
-
-    # 复用 minutes.py 的三道校验：结构、来源、字段
-    from minutes import normalize, validate
-
-    cleaned, report = validate(normalize(merged), {"segments": segments})
-
-    output = {
-        "schema_version": SCHEMA_VERSION,
-        "audio_id": (transcript.get("audio") or {}).get("audio_id"),
-        "generator": generator,
-        "decisions": cleaned["decisions"],
-        "action_items": cleaned["action_items"],
-        "open_questions": cleaned["open_questions"],
-        "validation": report,
-        "coverage": {
-            "segment_count": covered + processed,
-            "last_seg_id": segments[min(covered + processed, len(segments)) - 1].get("seg_id"),
-            "updated_at": datetime.now().isoformat(timespec="seconds"),
-        },
-    }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8")
-
+    generator = output["generator"]
+    report = output["validation"]
     counts = report["counts"]
-    mode_text = generator["mode"] + ("（降级）" if generator.get("fallback_from") else "")
-    print(f"方式：{mode_text}  处理 {processed} 条片段（{len(batches)} 批）  "
+    if generator.get("partial_fallback"):
+        mode_text = f"{generator['mode']}（部分批次降级）"
+    elif generator.get("fallback_from"):
+        mode_text = f"{generator['mode']}（降级）"
+    else:
+        mode_text = str(generator["mode"])
+    processed = output["coverage"]["segment_count"] - (
+        0 if args.full else min(int((previous_payload.get("coverage") or {}).get("segment_count") or 0), len(segments))
+    )
+    print(f"方式：{mode_text}  处理 {processed} 条片段（{generator['batches']} 批）  "
           f"决定 {counts['decisions']} / 待办 {counts['action_items']} / 待确认 {counts['open_questions']}")
     if report["rejected"]:
         print(f"未通过校验 {len(report['rejected'])} 条，详见 validation.rejected")
     print(f"已保存：{args.output}")
     return 0
-
-
-def build_from_rules(segments: list[dict]) -> dict:
-    from minutes import build_from_rules as rule_build
-
-    return rule_build({"segments": segments})
 
 
 if __name__ == "__main__":
