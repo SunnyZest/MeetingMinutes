@@ -68,8 +68,30 @@ def overlap(a: dict, b: dict) -> float:
     return min(a["end"], b["end"]) - max(a["start"], b["start"])
 
 
-def align_text(ref_seg: dict, hypothesis: list[dict]) -> str:
-    matched = [h for h in hypothesis if overlap(ref_seg, h) > 0]
+def assign_hypothesis(reference: list[dict], hypothesis: list[dict]) -> dict[int, int]:
+    """每个识别片段只归给重叠时长最大的那个参考轮次。
+
+    原来按"只要有重叠就算"来归属，一个片段跨两三个参考轮时文字会被重复计入，
+    插入量暴涨，导致逐段 CER 出现 100% 以上的假数字。
+    """
+    owner: dict[int, int] = {}
+    for index, hyp in enumerate(hypothesis):
+        best_ref = -1
+        best_overlap = 0.0
+        for ref_index, ref in enumerate(reference):
+            value = overlap(ref, hyp)
+            if value > best_overlap:
+                best_ref, best_overlap = ref_index, value
+        owner[index] = best_ref
+    return owner
+
+
+def align_text(ref_index: int, reference: list[dict], hypothesis: list[dict],
+               owner: dict[int, int]) -> str:
+    matched = [
+        hyp for index, hyp in enumerate(hypothesis)
+        if owner.get(index) == ref_index
+    ]
     matched.sort(key=lambda x: x["start"])
     return "".join(normalize_text(h["text"], False) for h in matched)
 
@@ -148,11 +170,12 @@ def evaluate_side(
             norm_form = normalize_text(form, False)
             wrong_forms[correct][form] = full_hyp.count(norm_form) if norm_form else 0
 
-    for ref_seg in reference:
+    owner = assign_hypothesis(reference, hypothesis)
+    for ref_index, ref_seg in enumerate(reference):
         ref_text = normalize_text(ref_seg["text"], False)
         if not ref_text:
             continue
-        hyp_text = align_text(ref_seg, hypothesis)
+        hyp_text = align_text(ref_index, reference, hypothesis, owner)
         errors, chars = segment_cer(ref_text, hyp_text)
         row = {
             "start": round(ref_seg["start"], 2),
