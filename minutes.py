@@ -72,6 +72,18 @@ JSON 结构与字段：
 """
 
 
+GENERAL_PROMPT = """你是会议纪要整理助手。只输出一个 JSON 对象，不要输出解释、Markdown 或代码块。
+JSON 结构与字段：
+{
+  "decisions": [{"text": "决定内容"}],
+  "action_items": [{"task": "待办内容", "owner": "负责人", "due": "截止时间"}],
+  "open_questions": [{"text": "待确认问题"}]
+}
+整理要求：把会议里已经明确的决定、需要有人去做的事、还没定下来的问题分别列出；
+owner 和 due 如果原文没有明确说，就填“待确认”，不要推测；没有对应条目时返回空数组。
+"""
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="transcript.json -> minutes.json")
     parser.add_argument("--transcript", type=Path, default=DEFAULT_TRANSCRIPT, help="输入的 transcript.json")
@@ -81,6 +93,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ollama-url", dest="ollama_url", default=None, help="Ollama 地址，默认 http://127.0.0.1:11434")
     parser.add_argument("--base-url", dest="base_url", default=None, help="OpenAI 兼容 API 地址")
     parser.add_argument("--api-key", dest="api_key", default=None, help="OpenAI 兼容 API key")
+    parser.add_argument("--prompt-mode", dest="prompt_mode", choices=["sourced", "general"],
+                        default="sourced",
+                        help="sourced=要求每条带 source_ids（默认）；general=通用要求，不强制来源（A/B 对照用）")
     parser.add_argument("--timeout", type=int, default=180, help="LLM 请求超时秒数")
     parser.add_argument("--output", type=Path, help="输出路径，默认 outputs/minutes/<mode>_minutes.json")
     return parser.parse_args()
@@ -205,7 +220,7 @@ def _due_is_grounded(due: str, cited_text: str) -> bool:
     return False
 
 
-def validate(payload: dict, transcript: dict) -> tuple[dict, dict]:
+def validate(payload: dict, transcript: dict, require_source: bool = True) -> tuple[dict, dict]:
     """校验 source_ids、owner、due 与文本字段；不合法条目进入 rejected，不静默丢弃。"""
     segments = transcript.get("segments", [])
     seg_map = {str(item.get("seg_id")): item for item in segments if item.get("seg_id") is not None}
@@ -229,7 +244,16 @@ def validate(payload: dict, transcript: dict) -> tuple[dict, dict]:
                 rejected.append({"section": key, "reason": "empty_text", "item": item})
                 continue
             if not isinstance(source_ids, list) or not source_ids:
-                rejected.append({"section": key, "reason": "missing_source_ids", "item": item})
+                if require_source:
+                    rejected.append({"section": key, "reason": "missing_source_ids", "item": item})
+                    continue
+                # A 组（通用提示）不强制来源，但仍要保留文本与其他字段校验
+                cleaned_item = {"text": text} if key != "action_items" else {
+                    "task": text,
+                    "owner": str(item.get("owner") or PENDING).strip() or PENDING,
+                    "due": str(item.get("due") or PENDING).strip() or PENDING,
+                }
+                cleaned.setdefault(key, []).append(cleaned_item)
                 continue
             str_ids = [str(sid) for sid in source_ids]
             unknown = [sid for sid in str_ids if sid not in known_ids]
@@ -278,6 +302,7 @@ def generate_minutes(
     ollama_url: str | None = None,
     base_url: str | None = None,
     api_key: str | None = None,
+    prompt_mode: str = "sourced",
     timeout: int = 180,
 ) -> dict:
     """核心纪要生成与严格校验/降级入口，便于 CLI 与测试直接调用。"""
@@ -300,10 +325,12 @@ def generate_minutes(
         )
         generator["model"] = config["model"]
         generator["endpoint"] = config["base_url"]
+        generator["prompt_mode"] = prompt_mode
+        system_prompt = SYSTEM_PROMPT if prompt_mode == "sourced" else GENERAL_PROMPT
         lines = "\n".join(segment_line(item) for item in transcript["segments"])
         user_content = f"以下是会议转录，请抽取纪要：\n{lines}"
         try:
-            raw = call_llm_json(config, SYSTEM_PROMPT, user_content, timeout=timeout, temperature=0)
+            raw = call_llm_json(config, system_prompt, user_content, timeout=timeout, temperature=0)
             used_llm = True
         except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as error:
             hint = "\n先启动服务：ollama serve" if mode == "llm" else ""
@@ -329,7 +356,8 @@ def generate_minutes(
 
     normalized_raw = normalize(raw)
     raw_total = sum(len(normalized_raw[k]) for k in SECTIONS)
-    cleaned, report = validate(normalized_raw, transcript)
+    cleaned, report = validate(normalized_raw, transcript,
+                               require_source=(prompt_mode == "sourced"))
     kept_total = sum(report["counts"].values())
 
     # LLM/API 产出的条目全部被校验拒绝（0 条有效保留）时，自动降级为规则版并保留原校验明细
@@ -386,6 +414,7 @@ def main() -> int:
         ollama_url=args.ollama_url,
         base_url=args.base_url,
         api_key=args.api_key,
+        prompt_mode=args.prompt_mode,
         timeout=args.timeout,
     )
     generator = output["generator"]
