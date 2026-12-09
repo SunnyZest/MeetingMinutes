@@ -87,6 +87,74 @@ def _cached_discover_minutes(signature: tuple[tuple[str, int, int], ...]) -> lis
     return found
 
 
+def resolve_worker_python() -> Path | None:
+    """找一个能跑说话人分段的解释器。
+
+    回听台本身只依赖 streamlit；分段需要 numpy / onnxruntime，所以调用
+    项目 .venv 或环境变量指定的解释器，在后台子进程里执行。
+    """
+    import os
+
+    candidates = [
+        os.environ.get("MEETING_PY"),
+        os.environ.get("LIVE_PY"),
+        APP_DIR / ".venv" / "Scripts" / "python.exe",
+    ]
+    for item in candidates:
+        if item and Path(item).is_file():
+            return Path(item)
+    return None
+
+
+def transcript_needs_speaker(path: Path) -> bool:
+    """当前转录是否没有任何说话人标注。"""
+    data = load_json_safe(path)
+    if not isinstance(data, dict):
+        return False
+    segments = data.get("segments") or []
+    if not segments:
+        return False
+    return not any(isinstance(seg, dict) and seg.get("speaker") for seg in segments)
+
+
+def start_diarization(source: Path) -> tuple[bool, str]:
+    """在后台启动一次说话人分段，返回 (是否成功启动, 提示信息)。"""
+    final = source.with_name("transcript_final.json")
+    turns = source.with_name("diarization.json")
+    log_path = source.with_name("diarize.log")
+    worker = resolve_worker_python()
+    embedding = APP_DIR / "models" / "speaker" / "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"
+    if worker is None:
+        return False, "找不到可用解释器，请设置 MEETING_PY 或创建项目 .venv"
+    if not (APP_DIR / "speaker_attribution.py").is_file():
+        return False, "缺少 speaker_attribution.py"
+    if not embedding.is_file():
+        return False, f"缺少说话人嵌入模型：{embedding.name}"
+    try:
+        import subprocess
+        from datetime import datetime
+
+        command = [
+            str(worker), str(APP_DIR / "speaker_attribution.py"),
+            "--transcript", str(source),
+            "--num-speakers", "0",
+            "--backend", "onnx", "--embedding-model", str(embedding),
+            "--output", str(final), "--turns-output", str(turns),
+        ]
+        marker = source.with_name("diarize.task.json")
+        marker.write_text(json.dumps({
+            "source": source.name,
+            "target": final.name,
+            "started_at": datetime.now().isoformat(timespec="seconds"),
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        with log_path.open("w", encoding="utf-8") as handle:
+            subprocess.Popen(command, stdout=handle, stderr=subprocess.STDOUT,
+                             cwd=str(APP_DIR))
+    except OSError as error:
+        return False, f"启动失败：{error}"
+    return True, f"已在后台启动分段，完成后会弹出提示。日志：{log_path.name}"
+
+
 def discover_transcripts() -> list[Path]:
     sig = _json_dir_signature(OUTPUT_DIR)
     return [Path(p) for p, _cnt, _has_spk in _cached_discover_transcripts(sig)]
@@ -454,8 +522,33 @@ def asset_label(value: str | None, empty: str) -> str:
     return f"{label} · {'/'.join(parent)}" if parent else label
 
 
+@st.fragment(run_every="2s")
+def _poll_diarization() -> None:
+    """页面保持打开时轮询后台分段任务，完成后右上角 toast 提示。"""
+    for marker in sorted(OUTPUT_DIR.rglob("diarize.task.json")):
+        task = load_json_safe(marker)
+        if not isinstance(task, dict):
+            continue
+        target = marker.parent / str(task.get("target") or "")
+        source = marker.parent / str(task.get("source") or "")
+        if not target.is_file():
+            continue
+        data = load_json_safe(target)
+        done = (
+            isinstance(data, dict)
+            and isinstance(data.get("segments"), list)
+            and bool(data["segments"])
+            and any(isinstance(seg, dict) and seg.get("speaker") for seg in data["segments"])
+        )
+        if not done:
+            continue
+        marker.unlink(missing_ok=True)
+        st.toast(f"说话人分段完成：{source.name}", icon=":material/group:")
+
+
 def render_page() -> None:
     """Render the replay workspace with the same entry points as the live page."""
+    _poll_diarization()
     output_sig = _json_dir_signature(OUTPUT_DIR)
     transcript_entries = _cached_discover_transcripts(output_sig)
     transcripts = [Path(path) for path, _, _ in transcript_entries]
@@ -475,6 +568,28 @@ def render_page() -> None:
                 "转录文件", options, index=default_choice, key="transcript_choice",
                 format_func=lambda path: asset_label(path, ""), on_change=reset_dependent_choices,
             )
+            auto_diarize = st.checkbox(
+                "自动补说话人", key="replay_auto_diarize", value=False,
+                help="选中没有说话人的转录时自动在后台跑一次分段；每条转录只自动触发一次",
+            )
+            if choice and transcript_needs_speaker(APP_DIR / choice):
+                source = APP_DIR / choice
+                started_key = f"_auto_diarized::{source}"
+                if auto_diarize and not st.session_state.get(started_key):
+                    ok, message = start_diarization(source)
+                    st.session_state[started_key] = ok
+                    if ok:
+                        st.info(f"自动补说话人：{message}")
+                    else:
+                        st.warning(f"自动补说话人失败：{message}")
+
+                if st.button("补说话人", key="replay_diarize", use_container_width=True,
+                             help="当前转录没有说话人标注；后台跑分段后会自动切到会后转录"):
+                    ok, message = start_diarization(source)
+                    if ok:
+                        st.success(message)
+                    else:
+                        st.error(message)
 
         with st.expander("上传转录或音频", expanded=not options):
             uploaded_transcript = st.file_uploader(
