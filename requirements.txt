@@ -1,21 +1,29 @@
 # 统一 Python 3.12 环境依赖（转录 / 说话人分段 / 纪要 / 评价 / 实时采集 / Streamlit 界面）
+#
+# 版本按 2026-12-09 实测可用的组合固定。注意：识别结果对 numpy 版本敏感
+# （numpy 1.x 与 2.x 的浮点差异会让 CER 变化 1~2 个点），复现实验时不要随意升级。
 faster-whisper==1.2.1
-ctranslate2>=4.5
-av>=11,<16
-numpy
-sounddevice
+ctranslate2==4.9.2
+av==15.1.0
+numpy==2.5.5
+sounddevice==0.5.6
 zhconv==1.4.3
 setuptools<81
-streamlit
-pandas
+streamlit==1.68.0
+pandas==3.1.2
 
-# 可选：NVIDIA GPU 轻量 CUDA 加速（无需安装 2.5GB PyTorch；Blackwell/RTX 50 系列需含 nvrtc）
-# nvidia-cublas-cu12
-# nvidia-cudnn-cu12
+# NVIDIA CUDA 运行库（GPU 推理必需）
+# 不装这三项时 cuda_available() 会返回 False，静默退回 CPU，速度掉一个数量级且界面不报错。
+nvidia-cublas-cu12
+nvidia-cudnn-cu12
+nvidia-cuda-runtime-cu12
+# Blackwell / RTX 50 系列还需要：
 # nvidia-cuda-nvrtc-cu12
 
-# 可选：ONNX 神经说话人嵌入后端（如 WeSpeaker / CAM++）
-# onnxruntime
+# ONNX 神经说话人嵌入后端（CAM++ / WeSpeaker）
+# 装了并放好模型（models/speaker/*.onnx）后，DER 能降 10 个点左右；
+# 缺模型时 speaker_attribution 会退回 MFCC，指标明显变差。
+onnxruntime
 
-# 开发与测试
-# pytest
+# 开发与测试（39 项）
+pytest
