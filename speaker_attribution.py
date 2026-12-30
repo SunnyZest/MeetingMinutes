@@ -81,6 +81,8 @@ def parse_args() -> argparse.Namespace:
                         help="短于此值的语音区间直接丢弃，默认 300 毫秒")
     parser.add_argument("--prosody-weight", dest="prosody_weight", type=float, default=DEFAULT_PROSODY_WEIGHT,
                         help="F0/能量特征在聚类中的权重，默认 0.5（让声学音色特征占主导）")
+    parser.add_argument("--vad-mode", dest="vad_mode", choices=["energy", "silero", "auto"], default="energy",
+                        help="端点检测模式：energy（默认，能量+ZCR）/ silero（Silero ONNX）/ auto（优先 Silero）")
     parser.add_argument("--backend", choices=["mfcc", "onnx"], default="mfcc",
                         help="声纹特征后端：mfcc（默认）或 onnx（神经说话人嵌入）")
     parser.add_argument("--embedding-model", dest="embedding_model", type=Path, default=None,
@@ -192,6 +194,104 @@ def detect_regions(energy: np.ndarray, zcr: np.ndarray,
         filtered.append((start_frame * HOP_SAMPLES / SAMPLE_RATE,
                          end_frame * HOP_SAMPLES / SAMPLE_RATE))
     return filtered
+
+
+DEFAULT_SILERO_VAD_MODEL = SCRIPT_DIR / "models" / "sensevoice" / "silero_vad.onnx"
+
+
+def detect_regions_silero(
+    waveform: np.ndarray,
+    *,
+    min_region_ms: float = MIN_REGION_MS,
+    merge_gap_ms: float = 200.0,
+    threshold: float = 0.5,
+) -> list[tuple[float, float]]:
+    """使用 Silero ONNX VAD 检测语音区间（优先 faster-whisper 内置模型，其次 sherpa-onnx 本地模型）。"""
+    samples = np.asarray(waveform, dtype=np.float32).reshape(-1)
+    if samples.size == 0:
+        return []
+
+    first_error: Exception | None = None
+    try:
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+        opts = VadOptions(
+            threshold=threshold,
+            min_speech_duration_ms=max(50, int(round(min_region_ms))),
+            min_silence_duration_ms=max(50, int(round(merge_gap_ms))),
+            speech_pad_ms=80,
+        )
+        stamps = get_speech_timestamps(samples, vad_options=opts, sampling_rate=SAMPLE_RATE)
+        duration = samples.size / float(SAMPLE_RATE)
+        return [
+            (max(0.0, item["start"] / float(SAMPLE_RATE)), min(duration, item["end"] / float(SAMPLE_RATE)))
+            for item in stamps
+            if item["end"] > item["start"]
+        ]
+    except Exception as error:
+        first_error = error
+
+    if DEFAULT_SILERO_VAD_MODEL.is_file():
+        import sherpa_onnx
+
+        config = sherpa_onnx.VadModelConfig()
+        config.silero_vad.model = str(DEFAULT_SILERO_VAD_MODEL)
+        config.silero_vad.threshold = float(threshold)
+        config.silero_vad.min_silence_duration = max(0.05, merge_gap_ms / 1000.0)
+        config.silero_vad.min_speech_duration = max(0.05, min_region_ms / 1000.0)
+        config.silero_vad.max_speech_duration = 30.0
+        config.sample_rate = SAMPLE_RATE
+        vad = sherpa_onnx.VoiceActivityDetector(
+            config,
+            buffer_size_in_seconds=max(120.0, samples.size / float(SAMPLE_RATE) + 10.0),
+        )
+        regions: list[tuple[float, float]] = []
+        chunk = 512
+        for offset in range(0, samples.size, chunk):
+            vad.accept_waveform(samples[offset:offset + chunk])
+            while not vad.empty():
+                seg = vad.front
+                start = seg.start / float(SAMPLE_RATE)
+                end = start + len(seg.samples) / float(SAMPLE_RATE)
+                vad.pop()
+                if end > start:
+                    regions.append((start, end))
+        vad.flush()
+        while not vad.empty():
+            seg = vad.front
+            start = seg.start / float(SAMPLE_RATE)
+            end = start + len(seg.samples) / float(SAMPLE_RATE)
+            vad.pop()
+            if end > start:
+                regions.append((start, end))
+        return regions
+
+    raise RuntimeError(f"Silero VAD 不可用：{first_error}")
+
+
+def detect_speech_regions(
+    waveform: np.ndarray,
+    *,
+    vad_mode: str = "energy",
+    min_region_ms: float = MIN_REGION_MS,
+    merge_gap_ms: float = 200.0,
+) -> tuple[list[tuple[float, float]], str]:
+    """按 vad_mode（energy / silero / auto）检测语音区间，返回 (区间列表, 实际使用的 VAD 模式)。"""
+    mode = str(vad_mode or "energy").lower()
+    if mode in ("silero", "auto"):
+        try:
+            regions = detect_regions_silero(
+                waveform,
+                min_region_ms=min_region_ms,
+                merge_gap_ms=merge_gap_ms,
+            )
+            return regions, "silero"
+        except Exception as error:
+            if mode == "silero":
+                raise
+            print(f"[warn] Silero VAD 不可用，自动退回能量+ZCR 端点检测：{error}", file=sys.stderr)
+    energy, zcr = frame_features(waveform)
+    return detect_regions(energy, zcr, min_region_ms), "energy"
 
 
 def merge_regions(regions: list[tuple[float, float]], gap_s: float) -> list[tuple[float, float]]:
@@ -815,8 +915,16 @@ def main() -> int:
         print(f"解码音频失败：{error}", file=sys.stderr)
         return 2
 
-    energy, zcr = frame_features(waveform)
-    regions = detect_regions(energy, zcr, args.min_region_ms)
+    try:
+        regions, active_vad_mode = detect_speech_regions(
+            waveform,
+            vad_mode=args.vad_mode,
+            min_region_ms=args.min_region_ms,
+            merge_gap_ms=args.merge_gap_ms,
+        )
+    except Exception as error:
+        print(f"端点检测失败（vad_mode={args.vad_mode}）：{error}", file=sys.stderr)
+        return 3
     regions = merge_regions(regions, args.merge_gap_ms / 1000.0)
     regions = [(s, e) for s, e in regions if e - s >= args.min_turn_ms / 1000.0]
     units = split_long_regions(regions)
@@ -872,6 +980,7 @@ def main() -> int:
     params = {
         "backend": args.backend,
         "embedding_model": str(args.embedding_model) if args.embedding_model else None,
+        "vad_mode": active_vad_mode,
         "sample_rate": SAMPLE_RATE,
         "frame_ms": round(FRAME_SAMPLES / SAMPLE_RATE * 1000, 1),
         "hop_ms": round(HOP_SAMPLES / SAMPLE_RATE * 1000, 1),

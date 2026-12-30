@@ -452,6 +452,7 @@ def test_live_app_p0_consistency_and_sensevoice_command(tmp_path: Path, monkeypa
     monkeypatch.setattr(live_app, "SPEAKER_EMBEDDING", fake_onnx)
     args_with_onnx = live_app.speaker_diarization_args(sess)
     assert "--backend" in args_with_onnx and "onnx" in args_with_onnx
+    assert "--vad-mode" in args_with_onnx and "auto" in args_with_onnx
     assert str(fake_onnx) in args_with_onnx
 
     monkeypatch.setattr(live_app, "SPEAKER_EMBEDDING", tmp_path / "missing.onnx")
@@ -550,3 +551,80 @@ def test_replay_app_poll_diarization_auto_switches_and_cleans_failed_marker(tmp_
     assert not marker_fail.exists()
     assert any("已自动切换" in msg for msg, _ in toasts)
     assert any("分段失败" in msg for msg, _ in toasts)
+
+
+def test_streaming_resampler_44100_to_16000_zero_drift_and_continuity() -> None:
+    src_rate = 44100
+    dst_rate = 16000
+    duration = 3.0
+    total_src = int(src_rate * duration)
+    t = np.arange(total_src, dtype=np.float64) / src_rate
+    tone = (0.5 * np.sin(2 * np.pi * 1000.0 * t)).astype(np.float32)
+
+    # Feed irregular 1024-sample chunks (non-integer output per chunk at 44.1k -> 16k)
+    resampler = live_worker.StreamingResampler(src_rate, dst_rate)
+    chunks = []
+    for pos in range(0, total_src, 1024):
+        out = resampler.process(tone[pos:pos + 1024])
+        if out.size:
+            chunks.append(out)
+    streamed = np.concatenate(chunks)
+
+    expected_len = int(round(total_src * dst_rate / float(src_rate)))
+    assert abs(streamed.size - expected_len) <= 2
+
+    # Compare chunked output against single-shot StreamingResampler (must be bit-for-bit identical!)
+    single_shot = live_worker.StreamingResampler(src_rate, dst_rate).process(tone)
+    common_len = min(streamed.size, single_shot.size)
+    assert np.allclose(streamed[:common_len], single_shot[:common_len], atol=1e-5)
+
+    # Verify dominant frequency remains 1000 Hz after 3 seconds of chunked streaming
+    steady = streamed[200:-200]
+    spec = np.abs(np.fft.rfft(steady))
+    freqs = np.fft.rfftfreq(steady.size, d=1.0 / dst_rate)
+    peak_hz = float(freqs[int(np.argmax(spec))])
+    assert abs(peak_hz - 1000.0) < 2.0
+
+
+def test_normalize_utterance_and_whisper_live_normalization(tmp_path: Path) -> None:
+    sr = live_worker.SAMPLE_RATE
+    t = np.arange(sr, dtype=np.float32) / sr
+
+    # Quiet -45 dBFS speech should be boosted toward -25 dBFS (up to +20 dB cap)
+    quiet = (0.008 * np.sin(2 * np.pi * 300.0 * t)).astype(np.float32)
+    normed = live_worker.normalize_utterance(quiet)
+    rms_db = 20.0 * float(np.log10(np.sqrt(np.mean(normed.astype(np.float64) ** 2))))
+    assert -26.0 <= rms_db <= -24.0
+
+    # Extremely faint signal (-120 dBFS) should not be boosted
+    tiny = np.full(sr, 1e-7, dtype=np.float32)
+    assert np.allclose(live_worker.normalize_utterance(tiny), tiny)
+
+    # Spiky signal should be peak-limited to <= 0.99
+    spiky = np.zeros(sr, dtype=np.float32)
+    spiky[100] = 0.5
+    spiky[200:400] = 0.01
+    limited = live_worker.normalize_utterance(spiky)
+    assert float(np.max(np.abs(limited))) <= 0.9901
+
+    # Verify Whisper _decode_utterance receives normalized audio when enabled
+    received: list[np.ndarray] = []
+
+    class FakeWhisper:
+        def transcribe(self, audio, **kwargs):
+            received.append(audio)
+            return [], None
+
+    args_on = _make_worker_args(tmp_path, vad_mode="energy", normalize_loudness=True)
+    sess_on = live_worker.LiveSession(args_on)
+    sess_on.model = FakeWhisper()
+    sess_on._decode_utterance(0.0, 1.0, quiet)
+
+    args_off = _make_worker_args(tmp_path, vad_mode="energy", normalize_loudness=False)
+    sess_off = live_worker.LiveSession(args_off)
+    sess_off.model = FakeWhisper()
+    sess_off._decode_utterance(0.0, 1.0, quiet)
+
+    rms_on = float(np.sqrt(np.mean(received[0].astype(np.float64) ** 2)))
+    rms_off = float(np.sqrt(np.mean(received[1].astype(np.float64) ** 2)))
+    assert rms_on > rms_off * 5.0

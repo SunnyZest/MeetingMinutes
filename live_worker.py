@@ -122,6 +122,12 @@ def parse_args() -> argparse.Namespace:
                         help="把繁体输出转成简体，默认开启")
     parser.add_argument("--no-simplify", dest="simplify", action="store_false",
                         help="保留模型原始输出，不做繁简转换")
+    parser.add_argument("--normalize-loudness", dest="normalize_loudness",
+                        action="store_true", default=True,
+                        help="送入 ASR 前对单句做自适应电平归一化（目标 -25 dBFS，最大增益 +20 dB），默认开启")
+    parser.add_argument("--no-normalize-loudness", dest="normalize_loudness",
+                        action="store_false",
+                        help="关闭单句自适应电平归一化")
     parser.add_argument("--summary-mode", dest="summary_mode", choices=["api", "ollama", "rule", "off"],
                         default="api", help="增量纪要方式，默认 api")
     parser.add_argument("--summary-every-segments", dest="summary_every_segments", type=int,
@@ -141,34 +147,104 @@ def parse_hotwords_arg(raw: str | None) -> list[str]:
     return [item.strip() for item in re.split(r"[,，;；]", str(raw)) if item.strip()]
 
 
+def normalize_utterance(
+    audio: np.ndarray,
+    *,
+    target_db: float = -25.0,
+    max_gain_db: float = 20.0,
+    min_rms: float = 1e-6,
+) -> np.ndarray:
+    """对单句语音做限幅自适应电平归一化，提升远场/轻声麦克风识别率且避免放大纯底噪。"""
+    samples = np.asarray(audio, dtype=np.float32).reshape(-1)
+    if samples.size == 0:
+        return samples
+    rms = float(np.sqrt(np.mean(np.square(samples.astype(np.float64)))))
+    if rms < min_rms:
+        return samples
+    target_rms = 10.0 ** (target_db / 20.0)
+    max_gain = 10.0 ** (max_gain_db / 20.0)
+    gain = min(max_gain, target_rms / rms)
+    scaled = (samples.astype(np.float64) * gain)
+    peak = float(np.max(np.abs(scaled)))
+    if peak > 0.99:
+        scaled *= 0.99 / peak
+    return scaled.astype(np.float32)
+
+
+class StreamingResampler:
+    """带跨块滤波器状态与分数相位累加器的流式重采样器（纯 NumPy）。
+
+    解决按 30 ms 块独立重采样带来的两个问题：
+    1. 保留抗混叠 Sinc FIR 滤波器的跨块历史，消除块边界咔哒声/不连续。
+    2. 维护连续分数采样相位，消除 44.1 kHz -> 16 kHz 等非整数倍采样率长录下的累计时间漂移。
+    """
+
+    def __init__(self, src_rate: int, dst_rate: int = SAMPLE_RATE) -> None:
+        self.src_rate = int(src_rate)
+        self.dst_rate = int(dst_rate)
+        self._step = self.src_rate / float(self.dst_rate) if self.dst_rate > 0 else 1.0
+        self._kernel: np.ndarray | None = None
+        self._taps = 0
+        self._fir_tail: np.ndarray | None = None
+        self._interp_buf = np.zeros(0, dtype=np.float64)
+        self._phase = 0.0
+
+        if self.src_rate > self.dst_rate > 0:
+            ratio = self.src_rate / float(self.dst_rate)
+            taps = max(9, int(round(8.0 * ratio)) | 1)
+            half = taps // 2
+            n = np.arange(-half, half + 1, dtype=np.float64)
+            cutoff = 0.45 * self.dst_rate / float(self.src_rate)
+            kernel = np.sinc(2.0 * cutoff * n) * np.hanning(taps)
+            kernel_sum = float(np.sum(kernel))
+            if kernel_sum > 1e-12:
+                self._kernel = kernel / kernel_sum
+                self._taps = taps
+
+    def process(self, block: np.ndarray) -> np.ndarray:
+        arr = np.asarray(block, dtype=np.float32).reshape(-1)
+        if arr.size == 0 or self.src_rate <= 0 or self.dst_rate <= 0 or self.src_rate == self.dst_rate:
+            return arr
+
+        data = arr.astype(np.float64, copy=False)
+        if self._kernel is not None and self._taps > 1:
+            if self._fir_tail is None:
+                self._fir_tail = np.full(self._taps - 1, float(data[0]), dtype=np.float64)
+            combined = np.concatenate([self._fir_tail, data])
+            filtered = np.convolve(combined, self._kernel, mode="valid")
+            self._fir_tail = combined[-(self._taps - 1):].copy()
+        else:
+            filtered = data
+
+        buf = np.concatenate([self._interp_buf, filtered]) if self._interp_buf.size else filtered
+        max_pos = buf.size - 1
+        if max_pos < 0 or self._phase > max_pos:
+            self._interp_buf = buf.copy()
+            return np.zeros(0, dtype=np.float32)
+
+        count = int(np.floor((max_pos - self._phase) / self._step)) + 1
+        positions = np.minimum(self._phase + np.arange(count, dtype=np.float64) * self._step, float(max_pos))
+        idx = np.floor(positions).astype(np.int64)
+        frac = positions - idx
+        idx1 = np.minimum(idx + 1, max_pos)
+        out = (buf[idx] * (1.0 - frac) + buf[idx1] * frac).astype(np.float32)
+
+        next_phase = self._phase + count * self._step
+        drop = min(buf.size, int(np.floor(next_phase)))
+        self._interp_buf = buf[drop:].copy()
+        self._phase = next_phase - drop
+        return out
+
+
 def resample_audio(block: np.ndarray, src_rate: int, dst_rate: int = SAMPLE_RATE) -> np.ndarray:
-    """将单声道音频块从 src_rate 重采样至 dst_rate（纯 NumPy，降采样带抗混叠低通滤波）。"""
+    """将单块单声道音频从 src_rate 重采样至 dst_rate（兼容无状态调用）。"""
     arr = np.asarray(block, dtype=np.float32).reshape(-1)
     if arr.size == 0 or src_rate <= 0 or dst_rate <= 0 or src_rate == dst_rate:
         return arr
-
-    # 降采样时先做边缘填充的 Hann 窗 Sinc 低通滤波，抑制高于 Nyquist 的混叠成分
-    if src_rate > dst_rate and arr.size >= 8:
-        ratio = src_rate / float(dst_rate)
-        taps = min(arr.size, max(5, int(round(4.0 * ratio)) | 1))
-        half = taps // 2
-        n = np.arange(-half, half + 1, dtype=np.float64)
-        cutoff = 0.45 * dst_rate / float(src_rate)  # 相对源采样率的归一化截止频率
-        kernel = np.sinc(2.0 * cutoff * n) * np.hanning(taps)
-        kernel_sum = float(np.sum(kernel))
-        if kernel_sum > 1e-12:
-            kernel /= kernel_sum
-            padded = np.pad(arr.astype(np.float64), (half, half), mode="edge")
-            arr = np.convolve(padded, kernel, mode="valid").astype(np.float32)
-
-    out_len = max(1, int(round(arr.size * dst_rate / float(src_rate))))
-    if out_len == arr.size:
-        return arr
     if arr.size == 1:
+        out_len = max(1, int(round(dst_rate / float(src_rate))))
         return np.full(out_len, arr[0], dtype=np.float32)
-    old_x = np.linspace(0.0, 1.0, arr.size, dtype=np.float64)
-    new_x = np.linspace(0.0, 1.0, out_len, dtype=np.float64)
-    return np.interp(new_x, old_x, arr).astype(np.float32)
+    return StreamingResampler(src_rate, dst_rate).process(arr)
 
 
 def find_soft_split_sample(
@@ -626,6 +702,7 @@ class LiveSession:
                     else int(HANGOVER_FRAMES * HOP_MS)
                 ),
                 "max_utterance_s": self.args.max_utterance_s,
+                "normalize_loudness": bool(getattr(self.args, "normalize_loudness", True)),
                 "hotwords": self.hotwords if self.engine == "whisper" else [],
                 "initial_prompt": self.args.initial_prompt if self.engine == "whisper" else "",
             },
@@ -827,15 +904,11 @@ class LiveSession:
 
     def _decode_utterance(self, start_s: float, end_s: float, audio: np.ndarray) -> list[dict]:
         """按当前引擎（whisper / sensevoice）对单句音频解码并返回片段列表。"""
+        samples = np.asarray(audio, dtype=np.float32).reshape(-1)
+        if getattr(self.args, "normalize_loudness", True):
+            samples = normalize_utterance(samples)
+
         if self.engine == "sensevoice":
-            samples = np.asarray(audio, dtype=np.float32).reshape(-1)
-            rms = float(np.sqrt(np.mean(np.square(samples.astype(np.float64))))) if samples.size else 0.0
-            if rms > 1e-8:
-                gain = min(10.0, (10.0 ** (-25.0 / 20.0)) / rms)
-                samples = samples * gain
-                peak = float(np.max(np.abs(samples)))
-                if peak > 0.99:
-                    samples = samples * (0.99 / peak)
             stream = self.model.create_stream()
             stream.accept_waveform(SAMPLE_RATE, samples)
             self.model.decode_stream(stream)
@@ -861,7 +934,7 @@ class LiveSession:
             options["hotwords"] = " ".join(self.hotwords)
         if self.args.initial_prompt:
             options["initial_prompt"] = self.args.initial_prompt
-        segments, _info = self.model.transcribe(audio, **options)
+        segments, _info = self.model.transcribe(samples, **options)
         pieces: list[dict] = []
         for segment in segments:
             text = to_simplified(str(segment.text).strip(), self.args.simplify)
@@ -1096,6 +1169,7 @@ class LiveSession:
 
         stream, active_rate = open_microphone_stream(sd, device, info, callback)
         self.capture_sample_rate = active_rate
+        resampler = StreamingResampler(active_rate, SAMPLE_RATE) if active_rate != SAMPLE_RATE else None
         self._write_state()
 
         with stream:
@@ -1105,8 +1179,10 @@ class LiveSession:
                     block = self.audio_queue.get(timeout=0.2)
                 except queue.Empty:
                     continue
-                if active_rate != SAMPLE_RATE:
-                    block = resample_audio(block, active_rate, SAMPLE_RATE)
+                if resampler is not None:
+                    block = resampler.process(block)
+                    if block.size == 0:
+                        continue
                 self._handle_block(block)
 
         # 排空已入队音频块，再把进行中的尾句刷出，防止停止瞬间丢失最后一句话
@@ -1115,8 +1191,10 @@ class LiveSession:
                 block = self.audio_queue.get_nowait()
             except queue.Empty:
                 break
-            if active_rate != SAMPLE_RATE:
-                block = resample_audio(block, active_rate, SAMPLE_RATE)
+            if resampler is not None:
+                block = resampler.process(block)
+                if block.size == 0:
+                    continue
             self._handle_block(block)
         self._flush_active_utterance()
 

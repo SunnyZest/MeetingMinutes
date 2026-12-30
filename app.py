@@ -159,6 +159,7 @@ def start_diarization(source: Path) -> tuple[bool, str]:
         str(worker), str(APP_DIR / "speaker_attribution.py"),
         "--transcript", str(source),
         "--num-speakers", "0",
+        "--vad-mode", "auto",
         "--output", str(final), "--turns-output", str(turns),
     ]
     backend_note = "MFCC"

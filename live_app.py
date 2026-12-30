@@ -98,11 +98,12 @@ def preferred_minutes_path(session_dir: Path, *, live: bool = False) -> Path:
 
 
 def speaker_diarization_args(session_dir: Path) -> list[str]:
-    """构建补说话人命令参数；本地有 CAM++ ONNX 嵌入模型时与回听台保持一致优先使用 ONNX。"""
+    """构建补说话人命令参数；本地有 CAM++ ONNX 嵌入模型时与回听台保持一致优先使用 ONNX + Silero VAD。"""
     args = [
         str(DIARIZER),
         "--transcript", str(session_dir / "transcript_live.json"),
         "--num-speakers", "0",
+        "--vad-mode", "auto",
         "--output", str(session_dir / "transcript_final.json"),
         "--turns-output", str(session_dir / "diarization.json"),
     ]

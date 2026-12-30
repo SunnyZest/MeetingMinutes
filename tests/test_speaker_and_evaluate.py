@@ -198,3 +198,31 @@ def test_der_and_full_confusion_matrix() -> None:
     assert res["confusion_seconds"]["A"]["<未归属>"] == 1.0
     assert res["confusion_seconds"]["B"]["H0"] == 2.0
     assert res["confusion_seconds"]["B"]["H1"] == 2.0
+
+
+def test_speaker_attribution_silero_vad_and_auto_fallback(monkeypatch) -> None:
+    sr = sa.SAMPLE_RATE
+    # Real WAV test if present
+    wav = Path(__file__).resolve().parent.parent / "data" / "raw" / "meeting_01.wav"
+    if wav.is_file():
+        waveform = sa.load_audio(wav)
+        regions, mode = sa.detect_speech_regions(waveform, vad_mode="silero", min_region_ms=300, merge_gap_ms=200)
+        assert mode == "silero"
+        assert len(regions) >= 1
+        assert all(end > start >= 0.0 for start, end in regions)
+
+    # Auto mode must fall back cleanly to energy+ZCR if Silero fails
+    t = np.arange(int(2.0 * sr)) / sr
+    synthetic = np.concatenate([
+        np.zeros(int(0.5 * sr), dtype=np.float32),
+        (0.4 * np.sin(2 * np.pi * 220 * t[:sr])).astype(np.float32),
+        np.zeros(int(0.5 * sr), dtype=np.float32),
+    ])
+
+    def fail_silero(*args, **kwargs):
+        raise RuntimeError("mock silero failure")
+
+    monkeypatch.setattr(sa, "detect_regions_silero", fail_silero)
+    regions_fb, mode_fb = sa.detect_speech_regions(synthetic, vad_mode="auto", min_region_ms=300)
+    assert mode_fb == "energy"
+    assert len(regions_fb) >= 1
