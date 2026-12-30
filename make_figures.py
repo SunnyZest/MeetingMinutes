@@ -335,10 +335,104 @@ def figure_engines_12() -> Path | None:
     return out
 
 
+def figure_optimization_progress() -> Path | None:
+    """系统优化演进双联图：左为 ASR 各阶段 CER 下降过程，右为说话人分段各阶段 DER 下降过程。"""
+    m1_base = OUTPUTS / "meeting_01" / "evaluation.json"
+    m2_base = OUTPUTS / "meeting_02" / "evaluation.json"
+    m1_med = OUTPUTS / "meeting_01" / "evaluation_medium.json"
+    m2_med = OUTPUTS / "meeting_02" / "evaluation_medium.json"
+    sense_file = OUTPUTS / "eval_sensevoice.json"
+    live_file = OUTPUTS / "live_engine_compare.json"
+    if not (m1_base.is_file() and m2_base.is_file() and sense_file.is_file()):
+        return None
+
+    sense_map = {item["audio_id"]: item["cer"] * 100
+                 for item in json.loads(sense_file.read_text(encoding="utf-8-sig"))}
+    live_map: dict[tuple[str, str], float] = {}
+    if live_file.is_file():
+        for item in json.loads(live_file.read_text(encoding="utf-8-sig")):
+            live_map[(item["audio_id"], item["engine"])] = item["cer"] * 100
+
+    # ASR 演进阶段（dev=meeting_01, test=meeting_02）
+    asr_stages = [
+        ("原始基线\n(未归一化)", 28.48, 41.99),
+        ("+音量归一化\nWhisper small", load(m1_base)["asr"]["cer"] * 100, load(m2_base)["asr"]["cer"] * 100),
+    ]
+    if m1_med.is_file() and m2_med.is_file():
+        asr_stages.append((
+            "同家族扩参\nWhisper med",
+            load(m1_med)["asr"]["cer"] * 100,
+            load(m2_med)["asr"]["cer"] * 100,
+        ))
+    asr_stages.append((
+        "换中文引擎\nSenseVoice离线",
+        sense_map.get("meeting_01", np.nan),
+        sense_map.get("meeting_02", np.nan),
+    ))
+    if ("meeting_01", "sensevoice") in live_map and ("meeting_02", "sensevoice") in live_map:
+        asr_stages.append((
+            "实时流式落地\nSenseVoice实时",
+            live_map[("meeting_01", "sensevoice")],
+            live_map[("meeting_02", "sensevoice")],
+        ))
+
+    # 说话人分段演进阶段（MFCC -> CAM++ -> Silero VAD + CAM++）
+    der_stages = [
+        ("能量VAD\n+ MFCC", 41.13, 33.37),
+        ("能量VAD\n+ CAM++", load(m1_base)["speaker"]["der"] * 100, load(m2_base)["speaker"]["der"] * 100),
+        ("Silero VAD\n+ CAM++", 13.63, 11.04),
+    ]
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.2, 4.3), gridspec_kw={"width_ratios": [1.45, 1.0]})
+
+    # 左图：ASR CER 演进
+    x1 = np.arange(len(asr_stages))
+    y1_m1 = [s[1] for s in asr_stages]
+    y1_m2 = [s[2] for s in asr_stages]
+    ax1.plot(x1, y1_m1, "-o", color="#0071E3", linewidth=2.2, markersize=6, label="meeting_01 (dev)")
+    ax1.plot(x1, y1_m2, "-s", color="#FF9500", linewidth=2.2, markersize=6, label="meeting_02 (test)")
+    for i, (v1, v2) in enumerate(zip(y1_m1, y1_m2)):
+        ax1.annotate(f"{v1:.1f}%", (i, v1), textcoords="offset points", xytext=(0, -15),
+                     ha="center", fontsize=8.5, color="#0071E3", fontweight="bold")
+        ax1.annotate(f"{v2:.1f}%", (i, v2), textcoords="offset points", xytext=(0, 8),
+                     ha="center", fontsize=8.5, color="#CC7700", fontweight="bold")
+    ax1.set_xticks(x1, [s[0] for s in asr_stages], fontsize=8.5)
+    ax1.set_ylim(14, 49)
+    ax1.set_ylabel("CER（%，越低越好）")
+    ax1.set_title("ASR 识别准确率优化演进")
+    ax1.legend(frameon=False, loc="upper right", fontsize=8.5)
+    ax1.grid(axis="y", alpha=0.25)
+
+    # 右图：说话人分段 DER 演进
+    x2 = np.arange(len(der_stages))
+    y2_m1 = [s[1] for s in der_stages]
+    y2_m2 = [s[2] for s in der_stages]
+    width = 0.34
+    ax2.bar(x2 - width / 2, y2_m1, width, color="#0071E3", label="meeting_01 (dev)")
+    ax2.bar(x2 + width / 2, y2_m2, width, color="#34C759", label="meeting_02 (test)")
+    for i, (v1, v2) in enumerate(zip(y2_m1, y2_m2)):
+        ax2.text(i - width / 2, v1 + 0.9, f"{v1:.1f}%", ha="center", fontsize=8.5, fontweight="bold")
+        ax2.text(i + width / 2, v2 + 0.9, f"{v2:.1f}%", ha="center", fontsize=8.5, fontweight="bold")
+    ax2.axhline(20.0, color="#FF9500", linestyle="--", linewidth=1.0, alpha=0.8, label="良好参考线 20%")
+    ax2.set_xticks(x2, [s[0] for s in der_stages], fontsize=8.5)
+    ax2.set_ylim(0, 48)
+    ax2.set_ylabel("DER（%，越低越好）")
+    ax2.set_title("说话人分段错误率优化演进")
+    ax2.legend(frameon=False, loc="upper right", fontsize=8.5)
+    ax2.grid(axis="y", alpha=0.25)
+
+    fig.tight_layout()
+    out = FIGURES / "optimization_progress.png"
+    fig.savefig(out, dpi=160)
+    plt.close(fig)
+    return out
+
+
 def main() -> int:
     FIGURES.mkdir(parents=True, exist_ok=True)
     builders = [figure_confusion, figure_recall, figure_cer_breakdown,
-                figure_overlap, figure_models, figure_engines_12, figure_rtf]
+                figure_overlap, figure_models, figure_engines_12,
+                figure_optimization_progress, figure_rtf]
     made = []
     for builder in builders:
         try:

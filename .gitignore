@@ -71,6 +71,7 @@ outputs/*
 !outputs/eval_clips.json
 !outputs/eval_medium.json
 !outputs/eval_sensevoice.json
+!outputs/live_engine_compare.json
 
 # 报告用图（放行目录后再限定文件类型）
 !outputs/figures/
