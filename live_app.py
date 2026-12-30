@@ -1,13 +1,13 @@
 """实时会议助手 · 直播台（Streamlit）。
 
-启动（界面只依赖 streamlit，不需要 faster-whisper）：
-    D:\\Python_\\python.exe -m streamlit run d:\\ayuyin\\MeetingMinutes\\home.py
+启动：
+    .\\.venv\\Scripts\\python.exe -m streamlit run home.py
 
 设计要点：
-    - 采集识别跑在独立进程 live_worker.py（yolov8 环境），本页只读 JSON。
+    - 采集识别跑在独立进程 live_worker.py，本页只读 JSON。
     - 按钮全部放进 fragment，点击只刷新这一块，不整页重跑。
     - 停止录音只写 control.json 就返回，不等进程退出，避免界面卡十几秒。
-    - 补说话人、重跑纪要走后台子进程，页面只轮询日志。
+    - 补说话人（优先 ONNX CAM++）、重跑纪要（优先读取会后转录）走后台子进程，页面只轮询日志。
     - 心跳超过 25 秒没更新就认为进程已断，不再一直显示"录制中"。
 """
 
@@ -34,6 +34,9 @@ LIVE_ROOT = APP_DIR / "outputs" / "live"
 WORKER = APP_DIR / "live_worker.py"
 DIARIZER = APP_DIR / "speaker_attribution.py"
 SUMMARY = APP_DIR / "live_summary.py"
+SPEAKER_EMBEDDING = APP_DIR / "models" / "speaker" / "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"
+SENSEVOICE_MODEL = APP_DIR / "models" / "sensevoice" / "model.int8.onnx"
+SENSEVOICE_TOKENS = APP_DIR / "models" / "sensevoice" / "tokens.txt"
 
 DEFAULT_PY = os.environ.get("LIVE_PY", sys.executable)
 
@@ -71,6 +74,66 @@ def available_models() -> list[str]:
                 found.append(name)
     found.sort(key=lambda n: MODEL_ORDER.index(n) if n in MODEL_ORDER else 99)
     return found
+
+
+def sensevoice_available() -> bool:
+    """检查本地 SenseVoice ONNX 模型与词表是否齐全。"""
+    return SENSEVOICE_MODEL.is_file() and SENSEVOICE_TOKENS.is_file()
+
+
+def preferred_transcript_path(session_dir: Path, *, live: bool = False) -> Path:
+    """会后优先读取补过说话人的 transcript_final.json，录制中读 transcript_live.json。"""
+    final = session_dir / "transcript_final.json"
+    if not live and final.is_file():
+        return final
+    return session_dir / "transcript_live.json"
+
+
+def preferred_minutes_path(session_dir: Path, *, live: bool = False) -> Path:
+    """会后优先读取手动/重跑的 minutes_final.json，录制中读 minutes_live.json。"""
+    final = session_dir / "minutes_final.json"
+    if not live and final.is_file():
+        return final
+    return session_dir / "minutes_live.json"
+
+
+def speaker_diarization_args(session_dir: Path) -> list[str]:
+    """构建补说话人命令参数；本地有 CAM++ ONNX 嵌入模型时与回听台保持一致优先使用 ONNX。"""
+    args = [
+        str(DIARIZER),
+        "--transcript", str(session_dir / "transcript_live.json"),
+        "--num-speakers", "0",
+        "--output", str(session_dir / "transcript_final.json"),
+        "--turns-output", str(session_dir / "diarization.json"),
+    ]
+    if SPEAKER_EMBEDDING.is_file():
+        args += ["--backend", "onnx", "--embedding-model", str(SPEAKER_EMBEDDING)]
+    return args
+
+
+def resolve_final_summary_mode(state: dict) -> str:
+    """把会话记录的 summary_mode 归一化为 live_summary.py 支持的模式（避开 off）。"""
+    mode = str(state.get("summary_mode") or "").strip().lower()
+    if mode in ("api", "ollama", "rule"):
+        return mode
+    try:
+        from llm_client import resolve_config
+
+        if resolve_config("api").get("api_key"):
+            return "api"
+    except Exception:
+        pass
+    return "rule"
+
+
+def format_latency_metric(state: dict) -> str:
+    """显示真实单句识别延迟，避免沉默期用 elapsed - last_end 误报高延迟。"""
+    val = state.get("last_latency_s")
+    if not isinstance(val, (int, float)):
+        val = state.get("last_decode_s")
+    if isinstance(val, (int, float)) and val >= 0:
+        return f"{val:.2f} s"
+    return "—"
 
 
 def _matches_active_session(session_dir: Path) -> bool:
@@ -131,12 +194,15 @@ def elapsed_seconds(state: dict) -> float:
 
 def start_worker(py: str, session_dir: Path, options: dict) -> subprocess.Popen:
     session_dir.mkdir(parents=True, exist_ok=True)
+    engine = str(options.get("engine") or "whisper").lower()
     # 先占位写一个 state.json：worker 加载模型要几秒，这期间界面得知道"已在启动"，
     # 否则连点两下会起两个进程抢同一个麦克风。
     placeholder = {
         "status": "loading",
         "pid": 0,
         "session_id": session_dir.name,
+        "engine": engine,
+        "model": "sensevoice-small-int8" if engine == "sensevoice" else options["model"],
         "started_at": datetime.now().isoformat(timespec="seconds"),
         "segment_count": 0,
         "updated_at": datetime.now().isoformat(timespec="seconds"),
@@ -147,17 +213,23 @@ def start_worker(py: str, session_dir: Path, options: dict) -> subprocess.Popen:
         py, "-u", str(WORKER),
         "--session-dir", str(session_dir),
         "--session-id", session_dir.name,
-        "--model", options["model"],
-        "--device", options["device"],
-        "--summary-mode", options["summary_mode"],
+        "--engine", engine,
+        "--model", str(options.get("model") or "small"),
+        "--device", str(options.get("device") or "auto"),
+        "--summary-mode", str(options.get("summary_mode") or "api"),
         "--summary-every-segments", str(options["every_segments"]),
         "--summary-every-seconds", str(options["every_seconds"]),
         "--max-utterance-s", str(options["max_utterance"]),
     ]
-    if options["input_device"]:
+    if options.get("vad_mode"):
+        command += ["--vad-mode", str(options["vad_mode"])]
+    if options.get("input_device"):
         command += ["--input-device", str(options["input_device"])]
-    if options["initial_prompt"]:
-        command += ["--initial-prompt", options["initial_prompt"]]
+    if engine == "whisper":
+        if options.get("hotwords"):
+            command += ["--hotwords", str(options["hotwords"])]
+        if options.get("initial_prompt"):
+            command += ["--initial-prompt", str(options["initial_prompt"])]
     if not options["final_summary"]:
         command.append("--no-final-summary")
     try:
@@ -271,7 +343,9 @@ def level_meter(level_db: float | None) -> None:
 
 
 def render_transcript(session_dir: Path) -> None:
-    data = load_json(session_dir / "transcript_live.json") or {}
+    live = live_status(session_dir) in LIVE_STATUSES
+    transcript_path = preferred_transcript_path(session_dir, live=live)
+    data = load_json(transcript_path) or {}
     segments = data.get("segments") or []
     shown = list(reversed(segments[-40:]))
     rows = []
@@ -291,7 +365,12 @@ def render_transcript(session_dir: Path) -> None:
             f"<span class='lv-text'>{text}{flags}</span></div>"
         )
 
-    info = f"最近 {len(shown)} / 共 {len(segments)} 段" if len(shown) < len(segments) else f"{len(segments)} 段"
+    source_tag = "会后转录 · " if transcript_path.name == "transcript_final.json" else ""
+    info = (
+        f"{source_tag}最近 {len(shown)} / 共 {len(segments)} 段"
+        if len(shown) < len(segments)
+        else f"{source_tag}{len(segments)} 段"
+    )
     body = (
         f"<div class='live-transcript' tabindex='0' aria-label='转录片段'>{''.join(rows)}</div>"
         if shown else "<p class='live-card-note'>暂无转录。录制开始后，识别到的文字会显示在这里。</p>"
@@ -303,13 +382,16 @@ def render_transcript(session_dir: Path) -> None:
 
 
 def render_minutes_overview(session_dir: Path) -> None:
-    payload = load_json(session_dir / "minutes_live.json") or {}
+    live = live_status(session_dir) in LIVE_STATUSES
+    minutes_path = preferred_minutes_path(session_dir, live=live)
+    payload = load_json(minutes_path) or {}
     counts = "".join(
         f"<div><dt>{title}</dt><dd>{len(payload.get(field) or [])}</dd></div>"
         for title, field in (("决定", "decisions"), ("待办", "action_items"), ("待确认", "open_questions"))
     )
     covered = (payload.get("coverage") or {}).get("segment_count", 0)
-    note = f"已整理 {covered} 段转录" if payload else "等待生成滚动纪要"
+    prefix = "全量终稿 · " if minutes_path.name == "minutes_final.json" else ""
+    note = f"{prefix}已整理 {covered} 段转录" if payload else "等待生成滚动纪要"
     st.html(
         "<section class='live-card'><header class='live-card-head'><h3>纪要概览</h3></header>"
         f"<dl class='live-counts'>{counts}</dl><p class='live-card-note'>{html.escape(note)}</p></section>"
@@ -317,7 +399,9 @@ def render_minutes_overview(session_dir: Path) -> None:
 
 
 def render_minutes(session_dir: Path) -> None:
-    payload = load_json(session_dir / "minutes_live.json")
+    live = live_status(session_dir) in LIVE_STATUSES
+    minutes_path = preferred_minutes_path(session_dir, live=live)
+    payload = load_json(minutes_path)
     if not payload:
         empty_state("暂无滚动纪要", "录音中会按设定频率生成纪要，也可在会后生成全量纪要。")
         return
@@ -325,11 +409,12 @@ def render_minutes(session_dir: Path) -> None:
     generator = payload.get("generator") or {}
     mode = generator.get("mode", "—")
     coverage = (payload.get("coverage") or {}).get("segment_count", 0)
+    version_tag = "全量终稿 · " if minutes_path.name == "minutes_final.json" else ""
     if generator.get("fallback_from"):
-        st.warning(f"整理方式：{mode}（由 {generator['fallback_from']} 降级："
+        st.warning(f"{version_tag}整理方式：{mode}（由 {generator['fallback_from']} 降级："
                    f"{str(generator.get('fallback_reason', ''))[:120]}）")
     else:
-        st.caption(f"已整理 {coverage} 段 · {mode} · {generator.get('model') or '—'}")
+        st.caption(f"{version_tag}已整理 {coverage} 段 · {mode} · {generator.get('model') or '—'}")
 
     groups = (("决定", "decisions", "text", "#287d68"),
               ("待办", "action_items", "task", "#4164ac"),
@@ -442,24 +527,53 @@ def recording_setup(py: str, busy_session: Path | None) -> None:
         disabled=busy_session is not None,
         help=f"「{session_label(busy_session)}」仍在录音。" if busy_session else None,
     ):
-        local_models = available_models()
-        model_options = local_models + [name for name in ("small", "base", "medium") if name not in local_models]
-        model = st.selectbox(
-            "识别模型", model_options,
-            format_func=lambda name: f"{name} · 本地" if name in local_models else f"{name} · 需下载",
+        has_sv = sensevoice_available()
+        engine_options = ["sensevoice", "whisper"] if has_sv else ["whisper"]
+        engine = st.selectbox(
+            "识别引擎", engine_options,
+            format_func={
+                "sensevoice": "SenseVoice-Small · 中文推荐（本地 CPU）",
+                "whisper": "Whisper（faster-whisper）",
+            }.get,
         )
+        if engine == "whisper":
+            local_models = available_models()
+            model_options = local_models + [name for name in ("small", "base", "medium") if name not in local_models]
+            model = st.selectbox(
+                "识别模型", model_options,
+                format_func=lambda name: f"{name} · 本地" if name in local_models else f"{name} · 需下载",
+            )
+        else:
+            model = "sensevoice-small-int8"
+            st.caption("中文专用 int8 ONNX 模型，纯 CPU 推理，无静音幻觉。")
+
         summary_mode = st.selectbox(
-            "纪要方式", ["api", "rule", "off"],
-            format_func={"api": "在线大模型", "rule": "关键词规则", "off": "不生成"}.get,
+            "纪要方式", ["api", "ollama", "rule", "off"],
+            format_func={
+                "api": "在线大模型",
+                "ollama": "本地 Ollama",
+                "rule": "关键词规则",
+                "off": "不生成",
+            }.get,
         )
         input_device = st.text_input("麦克风", placeholder="留空自动选择，或填写设备名称／序号")
         with st.expander("高级设置"):
-            device = st.selectbox(
-                "推理设备", ["auto", "cuda", "cpu"],
-                format_func={"auto": "自动", "cuda": "CUDA", "cpu": "CPU"}.get,
-                help="自动模式优先使用 CUDA，找不到时使用 CPU int8。",
+            vad_mode = st.selectbox(
+                "端点检测（VAD）", ["auto", "silero", "energy"],
+                format_func={"auto": "自动（优先 Silero）", "silero": "Silero ONNX", "energy": "能量双门限"}.get,
             )
-            initial_prompt = st.text_input("识别提示词", placeholder="可填写人名、术语等专有名词")
+            if engine == "whisper":
+                device = st.selectbox(
+                    "推理设备", ["auto", "cuda", "cpu"],
+                    format_func={"auto": "自动", "cuda": "CUDA", "cpu": "CPU"}.get,
+                    help="自动模式优先使用 CUDA，找不到时使用 CPU int8。",
+                )
+                hotwords = st.text_input("领域热词", placeholder="逗号分隔，例如：研讨会,目标人群")
+                initial_prompt = st.text_input("识别提示词", placeholder="可填写人名、术语等专有名词")
+            else:
+                device = "cpu"
+                hotwords = ""
+                initial_prompt = ""
             every_segments = st.number_input("纪要更新间隔（片段）", min_value=1, value=6)
             every_seconds = st.number_input("或每隔多少秒更新", min_value=5.0, value=45.0)
             max_utterance = st.number_input("单句最长秒数", min_value=3.0, value=15.0)
@@ -475,8 +589,10 @@ def recording_setup(py: str, busy_session: Path | None) -> None:
 
         session_dir = LIVE_ROOT / datetime.now().strftime("live_%Y%m%d_%H%M%S_%f")[:-3]
         options = {
-            "model": model, "device": device, "summary_mode": summary_mode,
-            "input_device": input_device.strip(), "initial_prompt": initial_prompt.strip(),
+            "engine": engine, "model": model, "device": device, "vad_mode": vad_mode,
+            "summary_mode": summary_mode,
+            "input_device": input_device.strip(), "hotwords": hotwords.strip(),
+            "initial_prompt": initial_prompt.strip(),
             "every_segments": int(every_segments), "every_seconds": float(every_seconds),
             "max_utterance": float(max_utterance), "final_summary": bool(final_summary),
         }
@@ -534,8 +650,7 @@ def render_header_fragment(session_dir: Path | None, py: str) -> None:
     live = status in LIVE_STATUSES
     stop_requested = live and (load_json(session_dir / "control.json") or {}).get("cmd") == "stop"
     elapsed = elapsed_seconds(state) if live else float(state.get("elapsed_s") or 0)
-    last_end = float(state.get("last_end") or 0)
-    latency = max(0.0, elapsed - last_end) if live and last_end else None
+    latency_text = format_latency_metric(state)
     level_db = state.get("level_db")
     char_count = state.get("char_count")
     tone = {
@@ -550,7 +665,7 @@ def render_header_fragment(session_dir: Path | None, py: str) -> None:
             ("录音时长", fmt_clock(float(state.get("capture_s") or elapsed))),
             ("转录片段", str(state.get("segment_count") or 0)),
             ("转录字数", str(char_count) if char_count is not None else "—"),
-            ("识别延迟", f"{latency:.1f} s" if latency is not None else "—"),
+            ("单句延迟", latency_text),
         ],
     )
 
@@ -561,7 +676,10 @@ def render_header_fragment(session_dir: Path | None, py: str) -> None:
         with st.expander("采集详情"):
             st.caption(f"采集 {fmt_clock(float(state.get('capture_s') or 0))} · "
                        f"语音 {fmt_clock(float(state.get('speech_s') or 0))}")
-            st.caption(f"模型 {state.get('model') or '—'} · 设备 {state.get('device') or '—'}")
+            st.caption(
+                f"引擎 {state.get('engine') or 'whisper'} · 模型 {state.get('model') or '—'} · "
+                f"设备 {state.get('device') or '—'} · VAD {state.get('vad_mode') or '—'}"
+            )
             st.text(session_dir.name)
     with actions, st.container(key="live_actions"):
         render_actions_inline(session_dir, py, state, status, stop_requested)
@@ -611,21 +729,17 @@ def render_actions_inline(
     hint = None if has_segments else "还没有转录片段，先录一段"
     if cols[0].button("补说话人", use_container_width=True,
                       disabled=busy or not has_segments, help=hint):
-        start_task("补说话人", py, [
-            str(DIARIZER),
-            "--transcript", str(session_dir / "transcript_live.json"),
-            "--output", str(session_dir / "transcript_final.json"),
-            "--turns-output", str(session_dir / "diarization.json"),
-        ], session_dir / "diarize.log")
+        start_task("补说话人", py, speaker_diarization_args(session_dir), session_dir / "diarize.log")
         st.rerun(scope="fragment")
 
     if cols[1].button("生成全量纪要", use_container_width=True,
                       disabled=busy or not has_segments, help=hint):
+        transcript_input = preferred_transcript_path(session_dir, live=False)
         start_task("生成全量纪要", py, [
             str(SUMMARY),
-            "--transcript", str(session_dir / "transcript_live.json"),
+            "--transcript", str(transcript_input),
             "--output", str(session_dir / "minutes_final.json"),
-            "--mode", state.get("summary_mode") or "api",
+            "--mode", resolve_final_summary_mode(state),
             "--full",
         ], session_dir / "summary.log")
         st.rerun(scope="fragment")

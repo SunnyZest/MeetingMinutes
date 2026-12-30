@@ -286,13 +286,15 @@ copy config\llm.example.json config\llm.local.json
 
 | 选项 | 说明 |
 |---|---|
-| 模型 | `tiny` / `small` / `medium` 本地已有；`base` 需联网下载。日常用 `small` |
-| 推理设备 | `auto` 有 CUDA 用 GPU，否则 CPU int8 |
-| 纪要方式 | 在线大模型 / 关键词规则 / 不生成 |
+| 识别引擎 | `SenseVoice-Small`（本地中文专用 int8 ONNX，纯 CPU，无静音幻觉）或 `Whisper`（faster-whisper） |
+| 模型（Whisper） | `tiny` / `small` / `medium` 本地已有；`base` 需联网下载。日常用 `small` |
+| 推理设备 | `auto` 有 CUDA 用 GPU，否则 CPU int8（SenseVoice 固定 CPU int8） |
+| 端点检测（VAD） | `auto` 优先 Silero ONNX，可选 `silero` / `energy` |
+| 纪要方式 | 在线大模型 / 本地 Ollama / 关键词规则 / 不生成 |
 | 输入设备 | 留空自动跳过「声音映射器」这类虚拟设备，选真实麦克风 |
-| 识别提示词 | 可选，引导专名 |
+| 领域热词 / 识别提示词 | 可选（仅 Whisper 生效），引导专名 |
 | 每 N 条整理 / 或每 N 秒 | 增量纪要触发条件 |
-| 单句最长秒数 | 默认 15 秒，超时强制切分 |
+| 单句最长秒数 | 默认 15 秒，逼近上限时寻找低能量谷底软切分 |
 
 点「开始录音」后会拉起独立 worker。页面上的**输入电平条**是最有用的诊断：一直贴着 -60 dB 说明麦克风没收到声音。
 
@@ -304,7 +306,7 @@ copy config\llm.example.json config\llm.local.json
 
 ### 4.6 会后补说话人
 
-实时阶段 `speaker` 一律为 `null`。会话结束后点「补说话人」，会用现有 `speaker_attribution.py` 对整场录音做一次聚类，输出 `transcript_final.json` 和 `diarization.json`。
+实时阶段 `speaker` 一律为 `null`。会话结束后点「补说话人」，会调用 `speaker_attribution.py`（本地存在 CAM++ ONNX 嵌入模型时自动启用 `--backend onnx`，否则退回 MFCC）对整场录音做一次聚类，输出 `transcript_final.json` 和 `diarization.json`。之后再点「生成全量纪要」会自动优先读取 `transcript_final.json`，让待办的负责人字段带上说话人编号。
 
 ### 4.7 不用界面直接跑
 
@@ -314,7 +316,10 @@ $py = ".\.venv\Scripts\python.exe"
 # 看输入设备序号
 & $py live_worker.py --list-devices
 
-# 指定设备录制
+# 使用 SenseVoice 中文专用引擎录制（纯 CPU）
+& $py live_worker.py --engine sensevoice --summary-mode api
+
+# 指定设备录制（faster-whisper）
 & $py live_worker.py --input-device 1 --summary-mode api
 
 # 没有麦克风时，用文件回放验证链路
@@ -419,6 +424,7 @@ data/raw/live/
 | `--session-id` / `--session-dir` | 时间戳 | 会话编号 / 输出目录 |
 | `--input-wav` / `--no-throttle` | 空 | 文件回放模式，后者按文件速度跑 |
 | `--input-device` / `--list-devices` | 自动挑真实麦克风 | 输入设备 |
+| `--engine` | whisper | 实时识别引擎：`whisper` 或 `sensevoice`（中文专用，纯 CPU） |
 | `--summary-mode` | api | api / ollama / rule / off |
 | `--vad-mode` | auto | 优先 Silero，可手动指定 silero / energy |
 | `--summary-every-segments` | 6 | 每多少条片段整理一次 |
@@ -445,23 +451,23 @@ data/raw/live/
 - **说话人正确率** 按人工参考轮次算，用重叠时长求最优一对一映射；另给按重叠时长加权值
 - **RTF** = 处理耗时 / 音频时长，不含模型加载
 
-最后一次完整重跑（`small` + CAM++ 说话人嵌入，CUDA/float16，`.venv` 统一环境，numpy 2.5.5 / ctranslate2 4.9.2）：
+最后一次完整重跑（`small` + CAM++ 说话人嵌入，CUDA/float16，`.venv` 统一环境，与 `outputs/experiment_report.md` 口径一致）：
 
 | 数据 | CER | S/D/I | 说话人轮次 | 按时长加权 | DER | 轮廓系数 | RTF |
 |---|---|---|---|---|---|---|---|
-| meeting_01 dev | 29.47% | 16/72/1 | 63.64% (7/11) | 76.67% | 29.53% | 0.348 | 0.051 |
-| meeting_02 test | 38.40% | 31/105/3 | 35.71% (5/14) | 79.18% | 21.39% | 0.386 | 0.048 |
+| meeting_01 dev | 29.47% | 16/72/1 | 63.64% (7/11) | 76.67% | 29.53% | 0.348 | 0.104 |
+| meeting_02 test | 38.40% | 31/105/3 | 35.71% (5/14) | 79.18% | 21.39% | 0.386 | 0.102 |
 
-热词 A/B：dev 29.47% → 32.12%（变差）；test 38.40% → 38.40%（持平）。两组普通句 CER 都上升（68.29%→65.85%、69.70%→69.70%），说明热词有副作用，不能只报收益。
+热词 A/B：dev 整体 CER 29.47% → 32.12%（变差 +2.65 个点）；test 整体 CER 38.40% → 38.40%（持平）。两组**目标词段** CER 均反而上升（dev `18.02% → 21.51%`，test `23.60% → 35.40%`），普通句段 CER 分别变化为 `68.29% → 65.85%`（略降）与 `69.70% → 69.70%`（持平），近音词段在 dev 上由 `40.45%` 升至 `41.57%`（test 上由 `17.39%` 降至 `14.49%`）。说明在当前远场会议数据上，Whisper 热词并不稳定且可能引入负收益，不能只报单项收益。
 
 模型对照（同一参考）：
 
 | 数据 | small CER | medium CER | 差值 | small RTF | medium RTF |
 |---|---|---|---|---|---|
-| meeting_01 | 29.47% | 29.80% | +0.33 点 | 0.051 | 0.066 |
-| meeting_02 | 38.40% | 34.53% | -3.87 点 | 0.048 | 0.074 |
+| meeting_01 | 29.47% | 29.80% | +0.33 点 | 0.104 | 0.161 |
+| meeting_02 | 38.40% | 34.53% | -3.87 点 | 0.102 | 0.176 |
 
-medium 在干净样本上与 small 基本持平（差 1 个字符），在难样本上仍有 3.87 个点的收益，代价是 RTF 约 1.3～1.5 倍。
+medium 在干净样本上与 small 基本持平（差 1 个字符），在难样本上仍有 3.87 个点的收益，代价是 RTF 约 1.5～1.7 倍。
 
 ### 会议纪要评价（课程口径）
 

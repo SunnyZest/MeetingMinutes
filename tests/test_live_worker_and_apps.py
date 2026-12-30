@@ -374,3 +374,179 @@ def test_live_app_force_stop_does_not_kill_other_session_worker(tmp_path: Path, 
     live_app.force_stop(sess_a)
     worker_a.kill.assert_called_once()
     assert common.load_json(sess_a / "state.json")["status"] == "stopped"
+
+
+def test_live_worker_sensevoice_decode_and_latency_tracking(tmp_path: Path) -> None:
+    args = _make_worker_args(tmp_path, engine="sensevoice", vad_mode="energy", summary_mode="off")
+    session = live_worker.LiveSession(args)
+    assert session.engine == "sensevoice"
+    assert session.model_label == "sensevoice-small-int8"
+
+    class FakeResult:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+    class FakeStream:
+        def __init__(self) -> None:
+            self.waveform = None
+            self.result = FakeResult("")
+
+        def accept_waveform(self, sr: int, samples: np.ndarray) -> None:
+            assert sr == live_worker.SAMPLE_RATE
+            self.waveform = samples
+
+    class FakeSenseVoice:
+        def __init__(self, outputs: list[str]) -> None:
+            self._outputs = list(outputs)
+
+        def create_stream(self) -> FakeStream:
+            return FakeStream()
+
+        def decode_stream(self, stream: FakeStream) -> None:
+            stream.result = FakeResult(self._outputs.pop(0))
+
+    session.model = FakeSenseVoice(["我們明天開會確認方案", "中文字幕由字幕组提供"])
+    from transcribe import is_hallucination
+
+    session.is_hallucination = is_hallucination
+
+    sr = live_worker.SAMPLE_RATE
+    t = np.arange(sr) / sr
+    audio = (0.02 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+
+    # Enqueue two utterances with metadata, then set stop_event so _transcribe_loop exits after draining
+    with session._enqueue_meta_lock:
+        session._enqueue_meta.append((time.perf_counter(), 0.2))
+        session._enqueue_meta.append((time.perf_counter(), 0.2))
+    session.asr_queue.put((1.0, 2.0, audio))
+    session.asr_queue.put((3.0, 4.0, audio))
+    session.stop_event.set()
+
+    session._transcribe_loop()
+
+    assert len(session.records) == 1
+    assert session.records[0]["text"] == "我们明天开会确认方案"
+    assert session.records[0]["start"] == 1.0
+    assert session.records[0]["end"] == 2.0
+    assert session.last_decode_s is not None and session.last_decode_s >= 0.0
+    assert session.last_latency_s is not None and session.last_latency_s >= 0.2
+
+    state = common.load_json(session.state_path)
+    transcript = common.load_json(session.transcript_path)
+    assert state["engine"] == "sensevoice"
+    assert state["model"] == "sensevoice-small-int8"
+    assert state["last_latency_s"] == session.last_latency_s
+    assert transcript["config"]["engine"] == "sensevoice"
+    assert transcript["config"]["hotwords"] == []
+
+
+def test_live_app_p0_consistency_and_sensevoice_command(tmp_path: Path, monkeypatch) -> None:
+    sess = tmp_path / "sess_p0"
+    sess.mkdir()
+    (sess / "transcript_live.json").write_text("{}", encoding="utf-8")
+    (sess / "minutes_live.json").write_text("{}", encoding="utf-8")
+
+    # 1. Diarization args use ONNX when embedding file exists, fallback otherwise
+    fake_onnx = tmp_path / "campplus.onnx"
+    fake_onnx.write_bytes(b"onnx")
+    monkeypatch.setattr(live_app, "SPEAKER_EMBEDDING", fake_onnx)
+    args_with_onnx = live_app.speaker_diarization_args(sess)
+    assert "--backend" in args_with_onnx and "onnx" in args_with_onnx
+    assert str(fake_onnx) in args_with_onnx
+
+    monkeypatch.setattr(live_app, "SPEAKER_EMBEDDING", tmp_path / "missing.onnx")
+    args_without_onnx = live_app.speaker_diarization_args(sess)
+    assert "--backend" not in args_without_onnx
+
+    # 2. Final transcript/minutes preferred only when not live
+    assert live_app.preferred_transcript_path(sess, live=False) == sess / "transcript_live.json"
+    assert live_app.preferred_minutes_path(sess, live=False) == sess / "minutes_live.json"
+    (sess / "transcript_final.json").write_text("{}", encoding="utf-8")
+    (sess / "minutes_final.json").write_text("{}", encoding="utf-8")
+    assert live_app.preferred_transcript_path(sess, live=False) == sess / "transcript_final.json"
+    assert live_app.preferred_minutes_path(sess, live=False) == sess / "minutes_final.json"
+    assert live_app.preferred_transcript_path(sess, live=True) == sess / "transcript_live.json"
+    assert live_app.preferred_minutes_path(sess, live=True) == sess / "minutes_live.json"
+
+    # 3. resolve_final_summary_mode never passes invalid "off" to live_summary.py
+    assert live_app.resolve_final_summary_mode({"summary_mode": "ollama"}) == "ollama"
+    assert live_app.resolve_final_summary_mode({"summary_mode": "off"}) in ("api", "rule")
+
+    # 4. format_latency_metric uses real latency instead of elapsed - last_end
+    assert live_app.format_latency_metric({"last_latency_s": 0.42}) == "0.42 s"
+    assert live_app.format_latency_metric({"last_decode_s": 0.18}) == "0.18 s"
+    assert live_app.format_latency_metric({"elapsed_s": 60.0, "last_end": 5.0}) == "—"
+
+    # 5. start_worker forwards --engine sensevoice and omits whisper-only hotwords
+    captured_cmd: list[str] = []
+
+    def fake_popen(cmd, **kwargs):
+        captured_cmd.extend(cmd)
+        return MagicMock()
+
+    monkeypatch.setattr(live_app.subprocess, "Popen", fake_popen)
+    live_app.start_worker("python", sess, {
+        "engine": "sensevoice", "model": "sensevoice-small-int8", "device": "cpu",
+        "vad_mode": "silero", "summary_mode": "rule", "every_segments": 6,
+        "every_seconds": 45.0, "max_utterance": 15.0, "input_device": "",
+        "hotwords": "测试词", "initial_prompt": "提示", "final_summary": True,
+    })
+    assert "--engine" in captured_cmd and "sensevoice" in captured_cmd
+    assert "--vad-mode" in captured_cmd and "silero" in captured_cmd
+    assert "--hotwords" not in captured_cmd
+    assert "--initial-prompt" not in captured_cmd
+
+
+def test_replay_app_poll_diarization_auto_switches_and_cleans_failed_marker(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(replay_app, "APP_DIR", tmp_path)
+    monkeypatch.setattr(replay_app, "OUTPUT_DIR", tmp_path / "outputs")
+    sess = tmp_path / "outputs" / "live" / "sess_ok"
+    sess.mkdir(parents=True)
+    (sess / "transcript_live.json").write_text(
+        json.dumps({"segments": [{"seg_id": "seg_0001", "start": 0.0, "end": 1.0, "text": "你好", "speaker": None}]}),
+        encoding="utf-8",
+    )
+    (sess / "transcript_final.json").write_text(
+        json.dumps({"segments": [{"seg_id": "seg_0001", "start": 0.0, "end": 1.0, "text": "你好", "speaker": "SPEAKER_00"}]}),
+        encoding="utf-8",
+    )
+    marker_ok = sess / "diarize.task.json"
+    common.atomic_write_json(marker_ok, {
+        "source": "transcript_live.json",
+        "target": "transcript_final.json",
+        "log": "diarize.log",
+        "pid": 12345,
+        "target_mtime_before": 0,
+        "started_at": "2026-12-30T10:00:00",
+    })
+
+    # Second session whose background process exited without producing transcript_final.json
+    sess_fail = tmp_path / "outputs" / "live" / "sess_fail"
+    sess_fail.mkdir(parents=True)
+    marker_fail = sess_fail / "diarize.task.json"
+    common.atomic_write_json(marker_fail, {
+        "source": "transcript_live.json",
+        "target": "transcript_final.json",
+        "log": "diarize.log",
+        "pid": 999999,
+        "target_mtime_before": 0,
+        "started_at": "2026-12-30T10:00:00",
+    })
+
+    fake_state = {
+        "transcript_choice": "outputs/live/sess_ok/transcript_live.json",
+        "audio_choice": "some.wav",
+        "minutes_choice": "some.json",
+    }
+    monkeypatch.setattr(replay_app.st, "session_state", fake_state)
+    monkeypatch.setattr(replay_app, "_pid_alive", lambda pid: False)
+
+    toasts, should_rerun = replay_app._check_diarization_markers()
+
+    assert should_rerun is True
+    assert fake_state["transcript_choice"] == "outputs/live/sess_ok/transcript_final.json"
+    assert "audio_choice" not in fake_state
+    assert not marker_ok.exists()
+    assert not marker_fail.exists()
+    assert any("已自动切换" in msg for msg, _ in toasts)
+    assert any("分段失败" in msg for msg, _ in toasts)

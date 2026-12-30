@@ -1,7 +1,7 @@
 """会议纪要助手 · 回听台（Streamlit）。
 
-启动（界面只依赖 streamlit，不需要 faster-whisper）：
-    D:\\Python_\\python.exe -m streamlit run d:\\ayuyin\\MeetingMinutes\\app.py
+启动：
+    .\\.venv\\Scripts\\python.exe -m streamlit run home.py
 
 设计要点：
     - 不绑定任何固定样本：自动扫描 outputs/ 下的转录与纪要，也可直接上传。
@@ -13,9 +13,12 @@
 from __future__ import annotations
 
 import base64
+import ctypes
 import json
 import mimetypes
+import os
 import re
+import sys
 from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime
@@ -26,7 +29,7 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
-from common import load_json_safe
+from common import atomic_write_json, load_json_safe
 from workspace_ui import configure_page, empty_state, fmt_clock, page_heading, session_summary, workspace_brand
 
 APP_DIR = Path(__file__).resolve().parent
@@ -117,6 +120,29 @@ def transcript_needs_speaker(path: Path) -> bool:
     return not any(isinstance(seg, dict) and seg.get("speaker") for seg in segments)
 
 
+def _pid_alive(pid: int) -> bool:
+    """跨平台判断后台子进程是否仍在运行。"""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            ok = ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
+            return bool(ok and exit_code.value == STILL_ACTIVE)
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
 def start_diarization(source: Path) -> tuple[bool, str]:
     """在后台启动一次说话人分段，返回 (是否成功启动, 提示信息)。"""
     final = source.with_name("transcript_final.json")
@@ -128,31 +154,41 @@ def start_diarization(source: Path) -> tuple[bool, str]:
         return False, "找不到可用解释器，请设置 MEETING_PY 或创建项目 .venv"
     if not (APP_DIR / "speaker_attribution.py").is_file():
         return False, "缺少 speaker_attribution.py"
-    if not embedding.is_file():
-        return False, f"缺少说话人嵌入模型：{embedding.name}"
+
+    command = [
+        str(worker), str(APP_DIR / "speaker_attribution.py"),
+        "--transcript", str(source),
+        "--num-speakers", "0",
+        "--output", str(final), "--turns-output", str(turns),
+    ]
+    backend_note = "MFCC"
+    if embedding.is_file():
+        command += ["--backend", "onnx", "--embedding-model", str(embedding)]
+        backend_note = "CAM++ ONNX"
+
+    try:
+        target_mtime_before = final.stat().st_mtime_ns if final.is_file() else 0
+    except OSError:
+        target_mtime_before = 0
+
     try:
         import subprocess
-        from datetime import datetime
 
-        command = [
-            str(worker), str(APP_DIR / "speaker_attribution.py"),
-            "--transcript", str(source),
-            "--num-speakers", "0",
-            "--backend", "onnx", "--embedding-model", str(embedding),
-            "--output", str(final), "--turns-output", str(turns),
-        ]
+        with log_path.open("w", encoding="utf-8") as handle:
+            proc = subprocess.Popen(command, stdout=handle, stderr=subprocess.STDOUT,
+                                    cwd=str(APP_DIR))
         marker = source.with_name("diarize.task.json")
-        marker.write_text(json.dumps({
+        atomic_write_json(marker, {
             "source": source.name,
             "target": final.name,
+            "log": log_path.name,
+            "pid": proc.pid,
+            "target_mtime_before": target_mtime_before,
             "started_at": datetime.now().isoformat(timespec="seconds"),
-        }, ensure_ascii=False, indent=2), encoding="utf-8")
-        with log_path.open("w", encoding="utf-8") as handle:
-            subprocess.Popen(command, stdout=handle, stderr=subprocess.STDOUT,
-                             cwd=str(APP_DIR))
+        })
     except OSError as error:
         return False, f"启动失败：{error}"
-    return True, f"已在后台启动分段，完成后会弹出提示。日志：{log_path.name}"
+    return True, f"已在后台启动分段（{backend_note}），完成后会自动切换。日志：{log_path.name}"
 
 
 def discover_transcripts() -> list[Path]:
@@ -522,28 +558,93 @@ def asset_label(value: str | None, empty: str) -> str:
     return f"{label} · {'/'.join(parent)}" if parent else label
 
 
-@st.fragment(run_every="2s")
-def _poll_diarization() -> None:
-    """页面保持打开时轮询后台分段任务，完成后右上角 toast 提示。"""
+def _target_has_speakers(target: Path, mtime_before: int = 0) -> bool:
+    if not target.is_file():
+        return False
+    try:
+        if mtime_before > 0 and target.stat().st_mtime_ns <= mtime_before:
+            return False
+    except OSError:
+        return False
+    data = load_json_safe(target)
+    return (
+        isinstance(data, dict)
+        and isinstance(data.get("segments"), list)
+        and bool(data["segments"])
+        and any(isinstance(seg, dict) and seg.get("speaker") for seg in data["segments"])
+    )
+
+
+def _check_diarization_markers() -> tuple[list[tuple[str, str]], bool]:
+    """检查后台分段标记文件，自动切换到会后转录并清理失败残留。返回 (toasts, should_rerun)。"""
+    toasts: list[tuple[str, str]] = []
+    should_rerun = False
+    if not OUTPUT_DIR.is_dir():
+        return toasts, should_rerun
+
     for marker in sorted(OUTPUT_DIR.rglob("diarize.task.json")):
         task = load_json_safe(marker)
         if not isinstance(task, dict):
+            marker.unlink(missing_ok=True)
             continue
         target = marker.parent / str(task.get("target") or "")
         source = marker.parent / str(task.get("source") or "")
-        if not target.is_file():
+        log_name = str(task.get("log") or "diarize.log")
+        mtime_before = int(task.get("target_mtime_before") or 0)
+
+        if _target_has_speakers(target, mtime_before):
+            marker.unlink(missing_ok=True)
+            switched = False
+            try:
+                source_rel = source.relative_to(APP_DIR).as_posix()
+                target_rel = target.relative_to(APP_DIR).as_posix()
+            except ValueError:
+                source_rel = target_rel = ""
+            if source_rel and st.session_state.get("transcript_choice") == source_rel:
+                st.session_state["transcript_choice"] = target_rel
+                reset_dependent_choices()
+                switched = True
+                should_rerun = True
+            if switched:
+                toasts.append((f"说话人分段完成，已自动切换到 {target.name}", ":material/group:"))
+            else:
+                toasts.append((f"说话人分段完成：{source.name}", ":material/group:"))
             continue
-        data = load_json_safe(target)
-        done = (
-            isinstance(data, dict)
-            and isinstance(data.get("segments"), list)
-            and bool(data["segments"])
-            and any(isinstance(seg, dict) and seg.get("speaker") for seg in data["segments"])
-        )
-        if not done:
-            continue
-        marker.unlink(missing_ok=True)
-        st.toast(f"说话人分段完成：{source.name}", icon=":material/group:")
+
+        # 进程已退出但未产出带说话人的结果 -> 清理残留 marker 并提示失败
+        age_s = 0.0
+        started_raw = task.get("started_at")
+        if isinstance(started_raw, str):
+            try:
+                age_s = (datetime.now() - datetime.fromisoformat(started_raw)).total_seconds()
+            except ValueError:
+                age_s = 0.0
+
+        pid = task.get("pid")
+        if isinstance(pid, int) and pid > 0:
+            if age_s >= 1.0 and not _pid_alive(pid):
+                # 进程刚退出时再兜底查一次文件
+                if _target_has_speakers(target, mtime_before):
+                    marker.unlink(missing_ok=True)
+                    toasts.append((f"说话人分段完成：{source.name}", ":material/group:"))
+                else:
+                    marker.unlink(missing_ok=True)
+                    toasts.append((f"说话人分段失败：{source.name}（请查看 {log_name}）", ":material/error:"))
+        elif age_s > 600:
+            # 清理历史遗留的无 pid 过期标记
+            marker.unlink(missing_ok=True)
+
+    return toasts, should_rerun
+
+
+@st.fragment(run_every="2s")
+def _poll_diarization() -> None:
+    """页面保持打开时轮询后台分段任务，完成后自动切换并 toast 提示。"""
+    toasts, should_rerun = _check_diarization_markers()
+    for message, icon in toasts:
+        st.toast(message, icon=icon)
+    if should_rerun:
+        st.rerun()
 
 
 def render_page() -> None:

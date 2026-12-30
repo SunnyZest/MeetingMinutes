@@ -1,9 +1,12 @@
-"""实时采集 + 流式端点检测（Silero VAD / 双门限能量）+ faster-whisper 出句 + 增量纪要调度。
+"""实时采集 + 流式端点检测（Silero VAD / 双门限能量）+ Whisper / SenseVoice 出句 + 增量纪要调度。
 
 用法（PowerShell）：
 
-    # 真实麦克风，自动选默认输入设备
+    # 真实麦克风，自动选默认输入设备（默认 faster-whisper）
     .\\.venv\\Scripts\\python.exe live_worker.py --summary-mode api
+
+    # 使用 SenseVoice 中文专用引擎（纯 CPU、无需 GPU）
+    .\\.venv\\Scripts\\python.exe live_worker.py --engine sensevoice --summary-mode api
 
     # 先看有哪些输入设备
     .\\.venv\\Scripts\\python.exe live_worker.py --list-devices
@@ -16,12 +19,13 @@
 
 设计说明：
     1. 采集与识别都在本进程内，界面只读 JSON，沿用离线链路的产物约定。
-    2. 支持 Silero ONNX 流式 VAD（512 采样 / 32 ms 滑窗，保持 LSTM 状态）与传统双门限能量 VAD，
+    2. 支持 faster-whisper 与 SenseVoice（sherpa-onnx）两种实时识别引擎。
+    3. 支持 Silero ONNX 流式 VAD（512 采样 / 32 ms 滑窗，保持 LSTM 状态）与传统双门限能量 VAD，
        默认 --vad-mode auto 优先启用 Silero，不可用时自动退回能量双门限。
-    3. 麦克风设备不支持 16 kHz 时自动按设备原生采样率采集并实时重采样至 16 kHz。
-    4. 长句接近 max_utterance_s 时在末尾 2.5 秒窗口内寻找低能量谷底软切分，避免截断词句。
-    5. 停止录音时自动刷出未结束尾句；终稿全量纪要阻塞等待正在进行的增量纪要，不再被跳过。
-    6. 所有 JSON 状态与产物通过 common.atomic_write_json（按路径加锁 + 唯一临时文件）并发安全落盘。
+    4. 麦克风设备不支持 16 kHz 时自动按设备原生采样率采集并实时重采样至 16 kHz。
+    5. 长句接近 max_utterance_s 时在末尾 2.5 秒窗口内寻找低能量谷底软切分，避免截断词句。
+    6. 停止录音时自动刷出未结束尾句；终稿全量纪要阻塞等待正在进行的增量纪要，不再被跳过。
+    7. 所有 JSON 状态与产物通过 common.atomic_write_json（按路径加锁 + 唯一临时文件）并发安全落盘。
 """
 
 from __future__ import annotations
@@ -95,7 +99,9 @@ def parse_args() -> argparse.Namespace:
                         help="配合 --input-wav，按文件速度而不是实时速度送入")
     parser.add_argument("--input-device", default=None, help="输入设备序号或名称片段")
     parser.add_argument("--list-devices", action="store_true", help="列出输入设备后退出")
-    parser.add_argument("--model", default="small", help="faster-whisper 模型，默认 small")
+    parser.add_argument("--engine", choices=["whisper", "sensevoice"], default="whisper",
+                        help="实时识别引擎：whisper（默认）或 sensevoice（中文专用，纯 CPU）")
+    parser.add_argument("--model", default="small", help="faster-whisper 模型，默认 small（sensevoice 模式可省略）")
     parser.add_argument("--language", default="zh")
     parser.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
     parser.add_argument("--compute-type", dest="compute_type", default="auto")
@@ -501,6 +507,8 @@ class LiveSession:
         self.level_peak = 0.0
         self._last_state_write = 0.0
         self.asr_queue: queue.Queue = queue.Queue()
+        self._enqueue_meta: deque[tuple[float, float]] = deque()
+        self._enqueue_meta_lock = threading.Lock()
         self.audio_queue: queue.Queue = queue.Queue(maxsize=600)
         self.stop_event = threading.Event()
         self.finished_event = threading.Event()
@@ -512,6 +520,8 @@ class LiveSession:
         requested_vad = getattr(args, "vad_mode", "auto")
         self.vad, self.vad_mode = create_vad(requested_vad)
         self.hotwords = parse_hotwords_arg(getattr(args, "hotwords", ""))
+        self.engine = str(getattr(args, "engine", "whisper") or "whisper").lower()
+        self.model_label = "sensevoice-small-int8" if self.engine == "sensevoice" else str(args.model)
 
         self.wav_handle: wave.Wave_write | None = None
         self.wav_lock = threading.Lock()
@@ -534,6 +544,8 @@ class LiveSession:
         self.status = "starting"
         self.last_error: str | None = None
         self.rtf_samples: deque[float] = deque(maxlen=50)
+        self.last_decode_s: float | None = None
+        self.last_latency_s: float | None = None
 
     # ---------- 落盘 ----------
 
@@ -564,7 +576,10 @@ class LiveSession:
             "vad_mode": self.vad_mode,
             "vad_active": bool(self.vad.active),
             "asr_backlog": self.asr_queue.qsize(),
-            "model": self.args.model,
+            "last_decode_s": self.last_decode_s,
+            "last_latency_s": self.last_latency_s,
+            "engine": self.engine,
+            "model": self.model_label,
             "device": self.device,
             "compute_type": self.compute_type,
             "input_device": self.input_device_name,
@@ -597,11 +612,12 @@ class LiveSession:
                 "sample_rate_hz": SAMPLE_RATE,
             },
             "config": {
-                "model": self.args.model,
+                "engine": self.engine,
+                "model": self.model_label,
                 "device": self.device,
                 "compute_type": self.compute_type,
                 "language": self.args.language,
-                "beam_size": self.args.beam_size,
+                "beam_size": self.args.beam_size if self.engine == "whisper" else None,
                 "vad_filter": False,
                 "vad_mode": self.vad_mode,
                 "min_silence_duration_ms": (
@@ -610,8 +626,8 @@ class LiveSession:
                     else int(HANGOVER_FRAMES * HOP_MS)
                 ),
                 "max_utterance_s": self.args.max_utterance_s,
-                "hotwords": self.hotwords,
-                "initial_prompt": self.args.initial_prompt,
+                "hotwords": self.hotwords if self.engine == "whisper" else [],
+                "initial_prompt": self.args.initial_prompt if self.engine == "whisper" else "",
             },
             "segments": self.records,
             "timing": {
@@ -633,8 +649,10 @@ class LiveSession:
             "source": "microphone" if not self.args.input_wav else "file",
             "input_wav": str(self.args.input_wav) if self.args.input_wav else None,
             "audio_path": str(self.audio_path),
+            "engine": self.engine,
+            "model": self.model_label,
             "vad_mode": self.vad_mode,
-            "hotwords": self.hotwords,
+            "hotwords": self.hotwords if self.engine == "whisper" else [],
             "summary_mode": self.args.summary_mode,
             "summary_every_segments": self.args.summary_every_segments,
             "summary_every_seconds": self.args.summary_every_seconds,
@@ -730,6 +748,9 @@ class LiveSession:
         if speech_db < self.args.min_speech_db:
             return
         self.total_speech_s += end_s - start_s
+        vad_tail_s = max(0.0, self.total_samples / SAMPLE_RATE - end_s)
+        with self._enqueue_meta_lock:
+            self._enqueue_meta.append((time.perf_counter(), vad_tail_s))
         self.asr_queue.put((round(start_s, 3), round(end_s, 3), audio))
 
     def _finalize(self, start_frame: int, end_frame: int) -> None:
@@ -804,6 +825,70 @@ class LiveSession:
 
     # ---------- 识别 ----------
 
+    def _decode_utterance(self, start_s: float, end_s: float, audio: np.ndarray) -> list[dict]:
+        """按当前引擎（whisper / sensevoice）对单句音频解码并返回片段列表。"""
+        if self.engine == "sensevoice":
+            samples = np.asarray(audio, dtype=np.float32).reshape(-1)
+            rms = float(np.sqrt(np.mean(np.square(samples.astype(np.float64))))) if samples.size else 0.0
+            if rms > 1e-8:
+                gain = min(10.0, (10.0 ** (-25.0 / 20.0)) / rms)
+                samples = samples * gain
+                peak = float(np.max(np.abs(samples)))
+                if peak > 0.99:
+                    samples = samples * (0.99 / peak)
+            stream = self.model.create_stream()
+            stream.accept_waveform(SAMPLE_RATE, samples)
+            self.model.decode_stream(stream)
+            raw_text = (getattr(stream.result, "text", "") or "").strip()
+            text = to_simplified(raw_text, self.args.simplify)
+            if self.args.debug:
+                print(f"[dbg] sensevoice {text}")
+            if not text or self.is_hallucination(text):
+                return []
+            return [{
+                "start": round(start_s, 3),
+                "end": round(end_s, 3),
+                "text": text,
+            }]
+
+        options = {
+            "language": self.args.language,
+            "beam_size": max(1, self.args.beam_size),
+            "vad_filter": False,
+            "condition_on_previous_text": False,
+        }
+        if self.hotwords:
+            options["hotwords"] = " ".join(self.hotwords)
+        if self.args.initial_prompt:
+            options["initial_prompt"] = self.args.initial_prompt
+        segments, _info = self.model.transcribe(audio, **options)
+        pieces: list[dict] = []
+        for segment in segments:
+            text = to_simplified(str(segment.text).strip(), self.args.simplify)
+            nsp = float(getattr(segment, "no_speech_prob", 0.0))
+            logp = float(getattr(segment, "avg_logprob", 0.0))
+            ratio = float(getattr(segment, "compression_ratio", 1.0))
+            if self.args.debug:
+                print(f"[dbg] nsp={nsp:.2f} logp={logp:.2f} cr={ratio:.2f} {text}")
+            if not text:
+                continue
+            # 用平均对数概率 + 重复度过滤明显解码崩溃，再用强/弱幻觉过滤器过滤片尾噪声
+            if logp < -1.2 or ratio > 2.4:
+                continue
+            if self.is_hallucination(
+                text,
+                avg_logprob=logp,
+                no_speech_prob=nsp,
+                compression_ratio=ratio,
+            ):
+                continue
+            pieces.append({
+                "start": round(start_s + float(segment.start), 3),
+                "end": round(min(end_s, start_s + float(segment.end)), 3),
+                "text": text,
+            })
+        return pieces
+
     def _transcribe_loop(self) -> None:
         while True:
             try:
@@ -812,46 +897,17 @@ class LiveSession:
                 if self.stop_event.is_set():
                     return
                 continue
+            enqueued_at: float | None = None
+            vad_tail_s = 0.0
+            with self._enqueue_meta_lock:
+                if self._enqueue_meta:
+                    enqueued_at, vad_tail_s = self._enqueue_meta.popleft()
             if audio.size == 0:
                 continue
             started = time.perf_counter()
+            queue_wait_s = max(0.0, started - enqueued_at) if enqueued_at is not None else 0.0
             try:
-                options = {
-                    "language": self.args.language,
-                    "beam_size": max(1, self.args.beam_size),
-                    "vad_filter": False,
-                    "condition_on_previous_text": False,
-                }
-                if self.hotwords:
-                    options["hotwords"] = " ".join(self.hotwords)
-                if self.args.initial_prompt:
-                    options["initial_prompt"] = self.args.initial_prompt
-                segments, _info = self.model.transcribe(audio, **options)
-                pieces = []
-                for segment in segments:
-                    text = to_simplified(str(segment.text).strip(), self.args.simplify)
-                    nsp = float(getattr(segment, "no_speech_prob", 0.0))
-                    logp = float(getattr(segment, "avg_logprob", 0.0))
-                    ratio = float(getattr(segment, "compression_ratio", 1.0))
-                    if self.args.debug:
-                        print(f"[dbg] nsp={nsp:.2f} logp={logp:.2f} cr={ratio:.2f} {text}")
-                    if not text:
-                        continue
-                    # 用平均对数概率 + 重复度过滤明显解码崩溃，再用强/弱幻觉过滤器过滤片尾噪声
-                    if logp < -1.2 or ratio > 2.4:
-                        continue
-                    if self.is_hallucination(
-                        text,
-                        avg_logprob=logp,
-                        no_speech_prob=nsp,
-                        compression_ratio=ratio,
-                    ):
-                        continue
-                    pieces.append({
-                        "start": round(start_s + float(segment.start), 3),
-                        "end": round(min(end_s, start_s + float(segment.end)), 3),
-                        "text": text,
-                    })
+                pieces = self._decode_utterance(start_s, end_s, audio)
             except Exception as error:  # 单句失败不影响整场
                 self.last_error = f"识别失败：{error}"
                 print(f"[warn] 识别失败：{error}", file=sys.stderr)
@@ -863,6 +919,8 @@ class LiveSession:
 
             if not pieces:
                 continue
+            self.last_decode_s = round(elapsed, 3)
+            self.last_latency_s = round(vad_tail_s + queue_wait_s + elapsed, 3)
             for piece in pieces:
                 self.records.append({
                     "seg_id": f"seg_{len(self.records) + 1:04d}",
@@ -950,13 +1008,60 @@ class LiveSession:
     def _load_model(self) -> None:
         from transcribe import (MODEL_DIR, is_hallucination, register_cuda_dlls,
                                 resolve_compute_type, resolve_device, resolve_model_path)
-        from faster_whisper import WhisperModel
 
         self.is_hallucination = is_hallucination
+
+        if self.engine == "sensevoice":
+            import sherpa_onnx
+            from asr_sensevoice import DEFAULT_MODEL as SV_DEFAULT_MODEL
+            from asr_sensevoice import DEFAULT_TOKENS as SV_DEFAULT_TOKENS
+
+            model_file = SV_DEFAULT_MODEL
+            tokens_file = SV_DEFAULT_TOKENS
+            requested = Path(str(self.args.model)) if self.args.model else None
+            if requested is not None and requested.is_file():
+                model_file = requested
+                candidate_tokens = requested.with_name("tokens.txt")
+                if candidate_tokens.is_file():
+                    tokens_file = candidate_tokens
+            elif requested is not None and requested.is_dir():
+                candidate_model = requested / "model.int8.onnx"
+                candidate_tokens = requested / "tokens.txt"
+                if candidate_model.is_file():
+                    model_file = candidate_model
+                if candidate_tokens.is_file():
+                    tokens_file = candidate_tokens
+
+            if not model_file.is_file():
+                raise FileNotFoundError(f"SenseVoice 模型不存在：{model_file}")
+            if not tokens_file.is_file():
+                raise FileNotFoundError(f"SenseVoice 词表不存在：{tokens_file}")
+
+            self.device = "cpu"
+            self.compute_type = "int8"
+            self.model_label = "sensevoice-small-int8"
+            threads = max(2, min(4, os.cpu_count() or 2))
+            if self.hotwords:
+                print("[warn] SenseVoice 不支持 --hotwords，已忽略", file=sys.stderr)
+            print(
+                f"加载模型：SenseVoice ({model_file.name}) / device=cpu / "
+                f"compute_type=int8 / threads={threads} / vad={self.vad_mode}"
+            )
+            self.model = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+                model=str(model_file),
+                tokens=str(tokens_file),
+                num_threads=threads,
+                language=self.args.language,
+                use_itn=True,
+            )
+            return
+
+        from faster_whisper import WhisperModel
 
         register_cuda_dlls()
         self.device = resolve_device(self.args.device)
         self.compute_type = resolve_compute_type(self.args.compute_type, self.device)
+        self.model_label = str(self.args.model)
         model_path = resolve_model_path(self.args.model)
         print(f"加载模型：{model_path} / device={self.device} / compute_type={self.compute_type} / vad={self.vad_mode}")
         if self.hotwords:
